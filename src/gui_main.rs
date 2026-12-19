@@ -31,6 +31,10 @@ struct Shared {
     devices: Vec<Value>,
     scanning: bool,
     daemon_ready: bool,
+    // Auto-connect runs quietly in the background; keep its error separate so it
+    // never clobbers the message from a user action, and never run two at once.
+    auto_connect_error: Option<String>,
+    quiet_in_flight: bool,
     // Live tone controls: one EQ request in flight at a time; after it returns,
     // ignore polled values briefly so a stale status cannot snap the sliders back.
     tone_in_flight: bool,
@@ -67,7 +71,7 @@ struct Gui {
     eq5_dirty: bool,
     eq5_hold_until: Option<Instant>,
     show_devices: bool,
-    connected_selector: String,
+    show_help: bool,
 }
 
 impl Gui {
@@ -107,7 +111,7 @@ impl Gui {
                         s.daemon_ready = ready;
                         if !ready {
                             s.last_ok = false;
-                            s.last_message = "Daemon not reachable. Build both binaries with `cargo build --release` (resonate.exe and resonate-gui.exe must sit side by side) and reopen the app.".to_string();
+                            s.last_message = "The background service could not start. Keep resonate.exe and resonate-gui.exe in the same folder, then reopen the app.".to_string();
                         }
                     }
                     ctx.request_repaint();
@@ -128,16 +132,25 @@ impl Gui {
                                         let mut s = shared.lock().unwrap();
                                         if !quiet {
                                             s.busy = s.busy.saturating_sub(1);
-                                        }
-                                        match resp {
-                                            Ok(r) => {
-                                                s.last_ok = r.ok;
-                                                s.last_message = r.message;
+                                            match resp {
+                                                Ok(r) => {
+                                                    s.last_ok = r.ok;
+                                                    s.last_message = r.message;
+                                                }
+                                                Err(e) => {
+                                                    s.last_ok = false;
+                                                    s.last_message = format!("IPC error: {e}");
+                                                }
                                             }
-                                            Err(e) => {
-                                                s.last_ok = false;
-                                                s.last_message = format!("IPC error: {e}");
-                                            }
+                                        } else {
+                                            // Background auto-connect: keep its outcome out of the
+                                            // user-facing message bar.
+                                            s.quiet_in_flight = false;
+                                            s.auto_connect_error = match resp {
+                                                Ok(r) if !r.ok => Some(r.message),
+                                                Ok(_) => None,
+                                                Err(e) => Some(format!("IPC error: {e}")),
+                                            };
                                         }
                                     }
                                     ctx.request_repaint();
@@ -239,22 +252,33 @@ impl Gui {
                                     continue;
                                 }
                                 let req = Request { id: 0, command: "status".into(), args: Vec::new() };
-                                if let Ok(resp) = ipc::request(&req).await
-                                    && resp.ok
-                                    && let Some(data) = resp.data
-                                {
-                                    let connected = data["connected"].as_bool().unwrap_or(false);
-                                    {
-                                        let mut s = worker_shared.lock().unwrap();
-                                        s.status = Some(data);
+                                match ipc::request(&req).await {
+                                    Ok(resp) if resp.ok && resp.data.is_some() => {
+                                        let data = resp.data.unwrap();
+                                        let connected = data["connected"].as_bool().unwrap_or(false);
+                                        {
+                                            let mut s = worker_shared.lock().unwrap();
+                                            s.status = Some(data);
+                                        }
+                                        ctx.request_repaint();
+                                        // Auto-connect on launch and auto-reconnect if the daemon or headphone restarts.
+                                        if connected {
+                                            next_auto_connect = tokio::time::Instant::now() + Duration::from_secs(2);
+                                        } else if tokio::time::Instant::now() >= next_auto_connect
+                                            && !worker_shared.lock().unwrap().quiet_in_flight
+                                        {
+                                            next_auto_connect = tokio::time::Instant::now() + Duration::from_secs(20);
+                                            worker_shared.lock().unwrap().quiet_in_flight = true;
+                                            spawn_cmd(UiCmd::Run { command: "connect".into(), args: Vec::new(), quiet: true }, worker_shared.clone(), ctx.clone());
+                                        }
                                     }
-                                    ctx.request_repaint();
-                                    // Auto-connect on launch and auto-reconnect if the daemon or headphone restarts.
-                                    if connected {
-                                        next_auto_connect = tokio::time::Instant::now() + Duration::from_secs(2);
-                                    } else if tokio::time::Instant::now() >= next_auto_connect {
-                                        next_auto_connect = tokio::time::Instant::now() + Duration::from_secs(20);
-                                        spawn_cmd(UiCmd::Run { command: "connect".into(), args: Vec::new(), quiet: true }, worker_shared.clone(), ctx.clone());
+                                    _ => {
+                                        // The daemon went away: drop stale state and retry it soon.
+                                        worker_shared.lock().unwrap().daemon_ready = false;
+                                        worker_shared.lock().unwrap().status = None;
+                                        ready = false;
+                                        daemon_retry = tokio::time::Instant::now() + Duration::from_secs(5);
+                                        ctx.request_repaint();
                                     }
                                 }
                             }
@@ -280,7 +304,7 @@ impl Gui {
             eq5_dirty: false,
             eq5_hold_until: None,
             show_devices: false,
-            connected_selector: String::new(),
+            show_help: false,
         }
     }
 
@@ -296,8 +320,14 @@ impl Gui {
         let bass = status["bwBass"].as_f64().map(|v| (v / 10.0) as f32);
         let treble = status["bwTreble"].as_f64().map(|v| (v / 10.0) as f32);
         if bass.is_some() || treble.is_some() {
-            self.bass_db = bass.unwrap_or(0.0);
-            self.treble_db = treble.unwrap_or(0.0);
+            // Only overwrite the bands that were actually reported: a missing field
+            // must not snap a valid slider to 0 dB.
+            if let Some(b) = bass {
+                self.bass_db = b;
+            }
+            if let Some(t) = treble {
+                self.treble_db = t;
+            }
             self.tone_synced = true;
             self.tone_dirty = false;
             self.tone_assumed = None;
@@ -419,7 +449,7 @@ impl eframe::App for Gui {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(250));
 
-        let (status, busy, last_message, last_ok, daemon_ready, devices, scanning, tone_in_flight, tone_hold_until, tone_failures) = {
+        let (status, busy, last_message, last_ok, daemon_ready, devices, scanning, tone_in_flight, tone_hold_until, tone_failures, auto_connect_error) = {
             let s = self.shared.lock().unwrap();
             (
                 s.status.clone(),
@@ -432,6 +462,7 @@ impl eframe::App for Gui {
                 s.tone_in_flight,
                 s.tone_hold_until,
                 s.tone_failures,
+                s.auto_connect_error.clone(),
             )
         };
         let status = status.unwrap_or(Value::Null);
@@ -452,7 +483,6 @@ impl eframe::App for Gui {
         let action_button = status["actionButton"].as_str().unwrap_or("anc").to_string();
         let audio_detail = status["audioDetail"].as_str().unwrap_or("").to_string();
         let eq_preset = status["equalizerPreset"].as_str().unwrap_or("").to_string();
-        let _ = &self.connected_selector;
 
         let now = Instant::now();
         let tone_hold_active = tone_in_flight
@@ -553,7 +583,7 @@ impl eframe::App for Gui {
                         ui.label(RichText::new("Ready.").color(MUTED));
                     } else {
                         let color = if last_ok { Color32::from_rgb(190, 230, 220) } else { Color32::from_rgb(255, 170, 160) };
-                        ui.label(RichText::new(last_message).color(color));
+                        ui.label(RichText::new(last_message.clone()).color(color));
                     }
                 });
             });
@@ -615,20 +645,61 @@ impl eframe::App for Gui {
                             }
                         });
                     } else {
-                        ui.label(RichText::new("No headphone connected").size(18.0).strong());
-                        ui.add_space(4.0);
-                        ui.label(RichText::new("Wake the headphone, make sure it is paired in Windows Settings → Bluetooth & devices, and close the B&W Music app on any phone. Works over USB-C audio and Bluetooth; Px7 S2/S2e, Px8, Px7 S3, Px8 S2/S3 and Pi series are detected automatically. Bluetooth LE is required for control; without a Bluetooth radio the wired audio path is still shown.").size(13.0).color(MUTED));
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
-                            let btn = egui::Button::new(RichText::new("Connect headphone").strong().color(Color32::from_rgb(10, 25, 24))).fill(ACCENT);
+                        ui.label(RichText::new("Let's connect your headphone").size(22.0).strong());
+                        ui.add_space(2.0);
+                        ui.label(RichText::new("Resonate controls Bowers & Wilkins headphones over Bluetooth LE and shows AirPods for audio.").size(13.0).color(MUTED));
+                        ui.add_space(12.0);
+                        for (n, text) in [
+                            ("1", "Turn the headphone on and keep it close to the PC."),
+                            ("2", "Pair it once in Windows Settings → Bluetooth & devices."),
+                            ("3", "Close the B&W Music app on your phone — it can hold the connection."),
+                            ("4", "Press Connect headphone below."),
+                        ] {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(format!("{n}.")).strong().color(ACCENT));
+                                ui.label(RichText::new(text).size(13.5));
+                            });
+                        }
+                        ui.add_space(12.0);
+                        ui.horizontal_wrapped(|ui| {
+                            let btn = egui::Button::new(RichText::new("Connect headphone").strong().color(Color32::from_rgb(10, 25, 24))).fill(ACCENT).min_size(egui::vec2(0.0, 34.0));
                             if ui.add_enabled(busy == 0 && daemon_ready, btn).clicked() {
                                 self.send("connect", &[]);
                             }
-                            if ui.add_enabled(busy == 0 && daemon_ready, egui::Button::new("Scan for devices")).clicked() {
+                            if ui.add_enabled(busy == 0 && daemon_ready, egui::Button::new("Scan for devices").min_size(egui::vec2(0.0, 34.0))).clicked() {
                                 self.show_devices = true;
                                 let _ = self.tx.send(UiCmd::Devices);
                             }
+                            if ui.add_enabled(busy == 0, egui::Button::new(if self.show_help { "Hide help" } else { "Troubleshooting & help" })).clicked() {
+                                self.show_help = !self.show_help;
+                            }
                         });
+                        if let Some(err) = auto_connect_error {
+                            ui.add_space(6.0);
+                            ui.label(RichText::new(format!("Automatic reconnect: {err}")).size(12.0).color(WARN));
+                        }
+                        if self.show_help {
+                            ui.add_space(10.0);
+                            ui.separator();
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("Bluetooth is off or missing?").strong().size(14.0));
+                            ui.label(RichText::new("Control needs Bluetooth LE. Without it you can still listen over USB-C or 3.5 mm: the wired audio path still shows up here, and the headphone's own buttons change ANC.").size(12.5).color(MUTED));
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("“Access denied” while connecting?").strong().size(14.0));
+                            ui.label(RichText::new("Another device holds the headphone's Bluetooth: turn Bluetooth off on your phone, close the B&W Music app, then remove the headphone in Windows Settings → Bluetooth & devices and pair it again.").size(12.5).color(MUTED));
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("Connected but nothing changes?").strong().size(14.0));
+                            ui.label(RichText::new("Every control is confirmed by the headphone before the screen updates. If a change is rejected, the old value snaps back and the reason appears in the bar at the bottom.").size(12.5).color(MUTED));
+                            ui.add_space(8.0);
+                            if ui.button("Copy diagnostics to clipboard").clicked() {
+                                let diag = format!(
+                                    "resonate-win\nmodel: {}\nbwClass: {bw_class}\naudioPath: {audio_path}\nlastMessage: {last_message}\nstatus: {}",
+                                    status["modelName"].as_str().unwrap_or(""),
+                                    serde_json::to_string_pretty(&status).unwrap_or_default()
+                                );
+                                ui.ctx().copy_text(diag);
+                            }
+                        }
                     }
 
                     if self.show_devices {
@@ -748,7 +819,7 @@ impl eframe::App for Gui {
                             if resp.drag_stopped() {
                                 self.tone_dragging = false;
                                 // Release = apply now (next frame), no extra debounce wait.
-                                self.tone_last_edit = Some(Instant::now() - TONE_DEBOUNCE);
+                                self.tone_last_edit = Some(Instant::now().checked_sub(TONE_DEBOUNCE).unwrap_or_else(Instant::now));
                             }
                         });
                         ui.horizontal(|ui| {
@@ -763,7 +834,7 @@ impl eframe::App for Gui {
                             }
                             if resp.drag_stopped() {
                                 self.tone_dragging = false;
-                                self.tone_last_edit = Some(Instant::now() - TONE_DEBOUNCE);
+                                self.tone_last_edit = Some(Instant::now().checked_sub(TONE_DEBOUNCE).unwrap_or_else(Instant::now));
                             }
                         });
                         ui.add_space(6.0);

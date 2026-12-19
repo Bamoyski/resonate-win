@@ -1024,10 +1024,12 @@ impl DeviceManager {
     }
 
     pub async fn set_equalizer(&self, args: &str) -> (bool, String) {
-        let (is_bw, class) = {
+        let (connected, vendor) = {
             let s = self.state.read().await;
-            (s.connected && s.vendor == "Bowers & Wilkins", self.get_class().await)
+            (s.connected, s.vendor.clone())
         };
+        let is_bw = connected && vendor == "Bowers & Wilkins";
+        let class = self.get_class().await;
         if !is_bw {
             return (false, "No active Bowers & Wilkins headphone connected".to_string());
         }

@@ -4,6 +4,8 @@ Windows port of [Resonate](https://github.com/caughtquick/resonate) (MIT) — da
 **Bowers & Wilkins headphones** (wired USB-C / analog and Bluetooth, controlled over BLE GATT) and
 **Apple AirPods Pro 3**.
 
+New here? See [QUICKSTART.md](QUICKSTART.md) for the two-minute setup.
+
 B&W support is **model-aware**: the headphone model is resolved from an explicit selector, the
 advertised BLE name, or Windows audio/USB endpoint names, and the protocol class follows:
 

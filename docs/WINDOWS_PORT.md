@@ -1,7 +1,8 @@
 # Resonate for Windows (`resonate-win`)
 
-A Windows port of [`caughtquick/resonate`](https://github.com/caughtquick/resonate) (MIT) for two
-target devices:
+A Windows GUI port of [`caughtquick/resonate`](https://github.com/caughtquick/resonate) (MIT) for
+two target devices. Since v0.3.0 it ships as a **single `Resonate.exe`** with no CLI and no
+background service: the GUI process hosts the device manager itself.
 
 | Device | Transport | Status |
 | --- | --- | --- |
@@ -18,7 +19,7 @@ included `LICENSE`. No GPL code from `ntpods`/`librepods` was used or linked.
 $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 cargo test  --manifest-path resonate-win\Cargo.toml
 cargo build --release --manifest-path resonate-win\Cargo.toml
-# binary: resonate-win\target\release\resonate.exe
+# binary: resonate-win\target\release\Resonate.exe
 ```
 
 Requires stable Rust (tested with 1.100.1, MSVC toolchain). The upstream Linux crate
@@ -27,13 +28,10 @@ reuses the pure protocol modules so the Linux build is not disturbed.
 
 ## Usage
 
-### GUI (`resonate-gui.exe`)
+Double-click `Resonate.exe` (or the **Resonate** desktop shortcut). The app hosts the device
+manager in-process, connects to the Px7 S2e (BLE), and refreshes the dashboard every 700 ms:
 
-Double-click `resonate-win\target\release\resonate-gui.exe` (or the **Resonate** desktop shortcut).
-It starts `resonate.exe daemon` automatically if needed, connects to the Px7 S2e (BLE), and shows a
-dark dashboard that polls the daemon every 700 ms:
-
-* Device card: model, audio path badge (`Wired · USB-C audio`, `Wireless · Bluetooth A2DP`, ...), WASAPI mix format, battery + charging, Disconnect/Refresh/Scan.
+* Device card: model, audio path badge (`Wired · USB-C`, `Wireless · Bluetooth`, ...), WASAPI mix format, battery ring + charging, Disconnect/Refresh/Scan.
 * Listening mode: Off / Noise Cancellation / Transparency (confirmed by read-back before the button changes).
 * Tone controls: Bass and Treble sliders in 0.5 dB steps (−6…+6 dB), **live** — no Apply button. Releasing the slider (or pausing 350 ms after a keyboard step) sends only the band(s) that changed, one request in flight at a time (extra moves coalesce to the latest value), and the read-back-confirmed values are shown underneath. Reset to flat also goes through read-back. Sending every drag frame is deliberately avoided: that would flood the BLE request channel, trigger firmware busy/error-3 retries, and potentially wear flash if the headphone persists tone settings. If a write is rejected the sliders snap back to the confirmed values. For 5-band models (`five_band`) this card is replaced by a **5-band equalizer** card with five sliders, Apply and Reset to flat.
 * Wear detection card: a plain On/Off choice with a live explanation (“Pauses when you take them off · resumes when you put them on”, or the warning when off), sensitivity as Low / Normal / High with a one-line description of the selected level, and a “Headphones confirm: …” line. Generated from read-back state.
@@ -44,50 +42,31 @@ dark dashboard that polls the daemon every 700 ms:
 * Device scanner with Connect buttons.
 * AirPods sessions show an "audio only" panel explaining the AAP limitation.
 
-The GUI and CLI share the same daemon, so changes made in either are reflected in the other.
-
-### CLI (`resonate.exe`)
-
-```powershell
-$exe = "resonate-win\target\release\resonate.exe"
-& $exe connect "Px7 S2e"     # opens/keeps the BLE GATT control session
-& $exe status                # pretty JSON state (or: & $exe status --json)
-& $exe battery
-& $exe anc anc               # off | anc | transparency | toggle | get
-& $exe eq "bass 2 treble -1" # dB in -6..+6 (wire tenths of dB, -60..+60); "flat" resets
-& $exe wear-sensor on        # on | off | low | normal | high
-& $exe standby 30m           # minutes, "30m", "1h", or "never"
-& $exe button voice          # anc | voice
-& $exe multipoint            # list; connect <target>; disconnect <target> (hidden on wired paths)
-& $exe rename "My Px7"       # local alias only (Px7 S2e has no rename RPC)
-& $exe devices               # BLE scan + connected devices
-& $exe watch --format compact
-& $exe daemon start|stop|restart|status|install|uninstall
-```
-
-The CLI auto-starts the background daemon (`resonate daemon`, owning the named pipe
-`\\.\pipe\resonate`) if it is not running. `daemon install` writes a logon script into the user's
-Startup folder; `daemon uninstall` removes it. Settings persist in
-`%APPDATA%\resonate\settings.json`.
+Settings persist in `%APPDATA%\resonate\settings.json`.
 
 ## Architecture
 
 ```
-CLI (main.rs) ── line-delimited JSON over \\.\pipe\resonate ── daemon (ipc.rs + manager.rs)
-                                                                  │
-                    ┌─────────────────────────────────────────────┼──────────────────────────┐
-                    ▼                                             ▼                          ▼
-       transport::bw_gatt (bluest/WinRT)              transport::l2cap (Winsock probe)   audio.rs (registry)
-       B&W GATT chars: request / response / notify     AAP PSM 0x1001 best-effort probe   MMDevices render endpoints
-                    │                                                                      USB enum tree
-                    ▼
-       protocols::bw (verbatim upstream codec)
+Resonate.exe (eframe GUI, gui_main.rs)
+        │  in-process dispatch (ipc::Request/Response envelope)
+        ▼
+manager.rs (DeviceManager) ── tick loop: telemetry, notifications, audio path
+        │
+        ├──────────────────────────────┬──────────────────────────────┐
+        ▼                              ▼                              ▼
+transport::bw_gatt (bluest/WinRT)   transport::l2cap (Winsock)   audio.rs (registry)
+B&W GATT chars: request/response     AAP PSM 0x1001 probe         MMDevices render endpoints
+        │                                                        USB enum tree
+        ▼
+protocols::bw (verbatim upstream codec)
 ```
 
-* **IPC** replaces upstream D-Bus (`org.headbridge.Manager`). Every D-Bus method maps 1:1 to a
-  command name (`status`, `anc`, `eq`, `wear-sensor`, `standby`, `button`, `multipoint`, ...).
+* **In-process manager** replaces upstream D-Bus (`org.headbridge.Manager`) *and* the interim
+  named-pipe daemon: the GUI calls `DeviceManager::dispatch` directly with the same
+  request/response envelope (`status`, `anc`, `eq`, `wear-sensor`, `standby`, `button`,
+  `multipoint`, ...).
 * **BLE transport** (`src/transport/bw_gatt.rs`) uses `bluest` (WinRT GATT). Responses are matched
-  to waiters per `(namespace, id)`; unsolicited notifications update state on each daemon tick.
+  to waiters per `(namespace, id)`; unsolicited notifications update state on each manager tick.
 * **Audio path** (`src/audio.rs`) is independent of BLE control. It reads
   `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render\*` (DeviceState,
   friendly name, `WAVEFORMATEX` from `PKEY_AudioEngine_DeviceFormat`) and scans the USB enum tree.
@@ -155,7 +134,7 @@ is still detected from the Windows registry and shown (`audioPath: usb_audio`, m
    pure state machine: 400 ms debounce, 10-minute resume window, generation counter).
 5. **Multipoint timing** — after `PAIRED_DEVICE_CONNECT`/`DISCONNECT` the list is re-queried after
    300 ms; list results are cached for 15 s unless forced.
-6. **Battery/charging/ANC reads** — telemetry refreshes every 5 s (daemon tick), plus on connect.
+6. **Battery/charging/ANC reads** — telemetry refreshes every 5 s (manager tick), plus on connect.
 
 ## AirPods Pro 3: AAP status and the honest limitation
 
@@ -169,12 +148,12 @@ documents. On Windows:
   (`ntpods`) do so with a test-signed kernel driver, which also requires Test Mode and Secure Boot
   off. That project is GPL-3.0 and was **not** used as code here.
 * This port therefore performs a **real probe** (Winsock socket `AF_BTH`/`SOCK_STREAM`/
-  `BTHPROTO_L2CAP` to PSM `0x1001`) when an AirPods device is selected. The daemon reports the
+  `BTHPROTO_L2CAP` to PSM `0x1001`) when an AirPods device is selected. The app reports the
   resulting Winsock error verbatim (e.g. `10043 WSAESOCKTNOSUPPORT` or `10047 WSAEAFNOSUPPORT`)
   and marks the session `connected (audio only; AAP unavailable)`.
-* Bluetooth A2DP audio works normally through Windows; `devices`, `connect`, `status`,
-  `watch`, audio-path detection and the auto-pause coordinator integration are present. AAP
-  controls return a clear error naming this limitation rather than pretending to succeed.
+* Bluetooth A2DP audio works normally through Windows; device discovery, connect, status,
+  audio-path detection and the auto-pause coordinator integration are present. AAP controls
+  return a clear error naming this limitation rather than pretending to succeed.
 * The pure AAP helpers (`aap_bootstrap_frames`, handshake/features/subscribe frames, setting
   encoders, battery/in-ear parsers) are compiled and unit-tested, ready for a driver-backed
   channel or a future user-mode transport. `protocols::apple_models` includes AirPods Pro 3 model
@@ -188,10 +167,10 @@ Verified in this repository (automated, no headphone required):
   machine tests, ANC wire-0 refusal and profile tests, model-class resolution tests, 5-band command
   block tests, tone-argument planner tests, standby parsing, mix-format parsing, BT address parsing,
   IPC JSON round-trip.
-* `cargo build`: debug and release binaries build on Windows MSVC.
-* Manual smoke test on this machine (no headphone attached): `daemon start`, `daemon status`,
-  `status`, `anc anc` (correct "no session" failure), `devices` (no devices found), `daemon stop`,
-  `daemon status` — all through the real named pipe.
+* `cargo build`: the single GUI binary builds on Windows MSVC.
+* Manual smoke test on this machine (no headphone attached): `Resonate.exe` launches standalone,
+  hosts the device manager in-process, shows the guided welcome screen and responds to window
+  events; the wired USB-C audio path is detected from the registry without any Bluetooth radio.
 
 Not yet verified (needs physical hardware):
 
@@ -214,16 +193,16 @@ resonate-win/
 ├── Cargo.toml
 ├── LICENSE                      (MIT, upstream copyright)
 ├── docs/WINDOWS_PORT.md         (this file)
+├── docs/screenshots/            (GUI previews)
 └── src/
-    ├── main.rs                  CLI + daemon lifecycle
+    ├── gui_main.rs              the whole app: eframe GUI + in-process worker
     ├── lib.rs
-    ├── ipc.rs                   named-pipe JSON-lines server/client
-    ├── manager.rs               B&W control, AirPods probe, command dispatch
+    ├── ipc.rs                   Request/Response envelope (no transport any more)
+    ├── manager.rs               B&W control, AirPods probe, command dispatch, tick loop
     ├── bw_models.rs             B&W model classes, ANC/EQ safety rules, EQ planner
     ├── state.rs                 ResonateState + JSON shape (+ audioPath/audioDetail)
     ├── audio.rs                 audio-path detection, mix format, AutoPauseCoordinator, media keys
     ├── settings.rs              %APPDATA%\resonate\settings.json
-    ├── cli.rs                   clap surface (from upstream)
     ├── protocols/               vendored verbatim: bw.rs, aap.rs, apple_models.rs, mod.rs
     └── transport/
         ├── bw_gatt.rs           bluest/WinRT BLE GATT client

@@ -1,8 +1,11 @@
 # resonate-win
 
-Windows port of [Resonate](https://github.com/caughtquick/resonate) (MIT) — daemon + CLI + GUI for
-**Bowers & Wilkins headphones** (wired USB-C / analog and Bluetooth, controlled over BLE GATT) and
-**Apple AirPods Pro 3**.
+Windows GUI port of [Resonate](https://github.com/caughtquick/resonate) (MIT) for
+**Bowers & Wilkins headphones** (wired USB-C / analog and Bluetooth, controlled over BLE GATT)
+and **Apple AirPods Pro 3**.
+
+One exe, no CLI and no background service: **`Resonate.exe`** is the whole app. Double-click it
+and the in-process device manager handles everything.
 
 New here? See [QUICKSTART.md](QUICKSTART.md) for the two-minute setup.
 
@@ -22,26 +25,17 @@ Unknown `LE_BWHP` devices fall back to the Px7 S2e-safe `original_px8` rules. On
 been verified on real hardware so far; the other models use the same documented B&W RPC protocol
 but are untested here.
 
+## Build
+
 ```powershell
 cargo test  --manifest-path resonate-win\Cargo.toml
 cargo build --release --manifest-path resonate-win\Cargo.toml
-# GUI (double-click):
-resonate-win\target\release\resonate-gui.exe
-# CLI:
-resonate-win\target\release\resonate.exe status
+# single binary:
+resonate-win\target\release\Resonate.exe
 ```
 
-Prebuilt Windows binaries (`resonate.exe`, `resonate-gui.exe`) are attached to the GitHub release;
-local copies live in `dist/`. They need no Rust toolchain (the usual MSVC runtime is required).
-
-The GUI (`resonate-gui.exe`) and CLI (`resonate.exe`) must sit side by side in the same folder.
-The GUI starts the daemon itself and polls it over the named pipe; every control is confirmed by
-read-back before the dashboard updates.
-
-Verified on physical **Px7 S2e over USB-C** (wired, charging): the GUI connected automatically,
-reported `Wired · USB-C audio`, `48000 Hz, 2 ch, 24 bit`, battery/charging, Transparency, Bass
-+4.5 dB / Treble +1.5 dB, wear sensor Low, standby 15 min, action button ANC — while ANC
-off/anc/transparency, EQ, wear-sensor and button/standby changes were each confirmed by read-back.
+Prebuilt Windows binary is attached to the GitHub release; a local copy lives in `dist/`. It needs
+no Rust toolchain (the usual MSVC runtime is required).
 
 Full details, architecture, wired/wireless behaviour and the hardware verification matrix are in
 [`docs/WINDOWS_PORT.md`](docs/WINDOWS_PORT.md).

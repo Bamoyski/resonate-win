@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use egui::{Align2, Color32, FontId, RichText, Stroke};
-use resonate_win::ipc::{self, Request};
+use resonate_win::ipc::Request;
+use resonate_win::manager::DeviceManager;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -110,21 +111,26 @@ impl Gui {
                     }
                 };
                 rt.block_on(async move {
-                    // Wait for (or start) the daemon.
-                    let mut ready = ensure_daemon().await;
-                    {
-                        let mut s = worker_shared.lock().unwrap();
-                        s.daemon_ready = ready;
-                        if !ready {
-                            s.last_ok = false;
-                            s.last_message = "The background service could not start. Keep resonate.exe and resonate-gui.exe in the same folder, then reopen the app.".to_string();
-                        }
-                    }
+                    // Host the device manager in-process: one exe, no daemon, no pipe.
+                    let manager = DeviceManager::new();
+                    worker_shared.lock().unwrap().daemon_ready = true;
                     ctx.request_repaint();
+
+                    // Background tick loop: telemetry, notification drain, audio path refresh.
+                    {
+                        let tick_mgr = manager.clone();
+                        tokio::spawn(async move {
+                            loop {
+                                tokio::time::sleep(Duration::from_millis(1500)).await;
+                                tick_mgr.tick().await;
+                            }
+                        });
+                    }
 
                     let spawn_cmd = |cmd: UiCmd, shared: Arc<Mutex<Shared>>, ctx: egui::Context| {
                         let shared = shared.clone();
                         let ctx = ctx.clone();
+                        let manager = manager.clone();
                         tokio::spawn(async move {
                             match cmd {
                                 UiCmd::Run { command, args, quiet } => {
@@ -132,31 +138,18 @@ impl Gui {
                                         shared.lock().unwrap().busy += 1;
                                     }
                                     ctx.request_repaint();
-                                    let req = Request { id: 0, command: command.clone(), args };
-                                    let resp = ipc::request(&req).await;
+                                    let resp = manager.dispatch(Request { id: 0, command, args }).await;
                                     {
                                         let mut s = shared.lock().unwrap();
                                         if !quiet {
                                             s.busy = s.busy.saturating_sub(1);
-                                            match resp {
-                                                Ok(r) => {
-                                                    s.last_ok = r.ok;
-                                                    s.last_message = r.message;
-                                                }
-                                                Err(e) => {
-                                                    s.last_ok = false;
-                                                    s.last_message = format!("IPC error: {e}");
-                                                }
-                                            }
+                                            s.last_ok = resp.ok;
+                                            s.last_message = resp.message;
                                         } else {
                                             // Background auto-connect: keep its outcome out of the
                                             // user-facing message bar.
                                             s.quiet_in_flight = false;
-                                            s.auto_connect_error = match resp {
-                                                Ok(r) if !r.ok => Some(r.message),
-                                                Ok(_) => None,
-                                                Err(e) => Some(format!("IPC error: {e}")),
-                                            };
+                                            s.auto_connect_error = if resp.ok { None } else { Some(resp.message) };
                                         }
                                     }
                                     ctx.request_repaint();
@@ -180,25 +173,15 @@ impl Gui {
                                         ctx.request_repaint();
                                         return;
                                     }
-                                    let req = Request { id: 0, command: "eq".into(), args };
-                                    let resp = ipc::request(&req).await;
+                                    let resp = manager.dispatch(Request { id: 0, command: "eq".into(), args }).await;
                                     {
                                         let mut s = shared.lock().unwrap();
                                         s.tone_in_flight = false;
                                         s.tone_hold_until = Some(Instant::now() + TONE_SETTLE);
-                                        match resp {
-                                            Ok(r) => {
-                                                s.last_ok = r.ok;
-                                                s.last_message = r.message;
-                                                if !r.ok {
-                                                    s.tone_failures = s.tone_failures.wrapping_add(1);
-                                                }
-                                            }
-                                            Err(e) => {
-                                                s.last_ok = false;
-                                                s.last_message = format!("IPC error: {e}");
-                                                s.tone_failures = s.tone_failures.wrapping_add(1);
-                                            }
+                                        s.last_ok = resp.ok;
+                                        s.last_message = resp.message;
+                                        if !resp.ok {
+                                            s.tone_failures = s.tone_failures.wrapping_add(1);
                                         }
                                     }
                                     ctx.request_repaint();
@@ -206,28 +189,17 @@ impl Gui {
                                 UiCmd::Devices => {
                                     shared.lock().unwrap().scanning = true;
                                     ctx.request_repaint();
-                                    let req = Request { id: 0, command: "devices".into(), args: Vec::new() };
-                                    let resp = ipc::request(&req).await;
+                                    let resp = manager.dispatch(Request { id: 0, command: "devices".into(), args: Vec::new() }).await;
                                     {
                                         let mut s = shared.lock().unwrap();
                                         s.scanning = false;
-                                        match resp {
-                                            Ok(r) if r.ok => {
-                                                if let Some(Value::Array(arr)) = r.data {
-                                                    s.devices = arr;
-                                                }
-                                                s.last_ok = true;
-                                                s.last_message = r.message;
-                                            }
-                                            Ok(r) => {
-                                                s.last_ok = false;
-                                                s.last_message = r.message;
-                                            }
-                                            Err(e) => {
-                                                s.last_ok = false;
-                                                s.last_message = format!("IPC error: {e}");
+                                        if resp.ok {
+                                            if let Some(Value::Array(arr)) = resp.data {
+                                                s.devices = arr;
                                             }
                                         }
+                                        s.last_ok = resp.ok;
+                                        s.last_message = resp.message;
                                     }
                                     ctx.request_repaint();
                                 }
@@ -237,7 +209,6 @@ impl Gui {
 
                     let mut tick = tokio::time::interval(Duration::from_millis(700));
                     let mut next_auto_connect = tokio::time::Instant::now();
-                    let mut daemon_retry = tokio::time::Instant::now() + Duration::from_secs(3);
 
                     loop {
                         tokio::select! {
@@ -248,43 +219,23 @@ impl Gui {
                                 }
                             }
                             _ = tick.tick() => {
-                                if !ready && tokio::time::Instant::now() >= daemon_retry {
-                                    ready = ensure_daemon().await;
-                                    worker_shared.lock().unwrap().daemon_ready = ready;
-                                    daemon_retry = tokio::time::Instant::now() + Duration::from_secs(5);
-                                }
-                                if !ready {
-                                    ctx.request_repaint();
-                                    continue;
-                                }
-                                let req = Request { id: 0, command: "status".into(), args: Vec::new() };
-                                match ipc::request(&req).await {
-                                    Ok(resp) if resp.ok && resp.data.is_some() => {
-                                        let data = resp.data.unwrap();
-                                        let connected = data["connected"].as_bool().unwrap_or(false);
-                                        {
-                                            let mut s = worker_shared.lock().unwrap();
-                                            s.status = Some(data);
-                                        }
-                                        ctx.request_repaint();
-                                        // Auto-connect on launch and auto-reconnect if the daemon or headphone restarts.
-                                        if connected {
-                                            next_auto_connect = tokio::time::Instant::now() + Duration::from_secs(2);
-                                        } else if tokio::time::Instant::now() >= next_auto_connect
-                                            && !worker_shared.lock().unwrap().quiet_in_flight
-                                        {
-                                            next_auto_connect = tokio::time::Instant::now() + Duration::from_secs(20);
-                                            worker_shared.lock().unwrap().quiet_in_flight = true;
-                                            spawn_cmd(UiCmd::Run { command: "connect".into(), args: Vec::new(), quiet: true }, worker_shared.clone(), ctx.clone());
-                                        }
+                                let resp = manager.dispatch(Request { id: 0, command: "status".into(), args: Vec::new() }).await;
+                                if let Some(data) = resp.data {
+                                    let connected = data["connected"].as_bool().unwrap_or(false);
+                                    {
+                                        let mut s = worker_shared.lock().unwrap();
+                                        s.status = Some(data);
                                     }
-                                    _ => {
-                                        // The daemon went away: drop stale state and retry it soon.
-                                        worker_shared.lock().unwrap().daemon_ready = false;
-                                        worker_shared.lock().unwrap().status = None;
-                                        ready = false;
-                                        daemon_retry = tokio::time::Instant::now() + Duration::from_secs(5);
-                                        ctx.request_repaint();
+                                    ctx.request_repaint();
+                                    // Auto-connect on launch and auto-reconnect if the headphone restarts.
+                                    if connected {
+                                        next_auto_connect = tokio::time::Instant::now() + Duration::from_secs(2);
+                                    } else if tokio::time::Instant::now() >= next_auto_connect
+                                        && !worker_shared.lock().unwrap().quiet_in_flight
+                                    {
+                                        next_auto_connect = tokio::time::Instant::now() + Duration::from_secs(20);
+                                        worker_shared.lock().unwrap().quiet_in_flight = true;
+                                        spawn_cmd(UiCmd::Run { command: "connect".into(), args: Vec::new(), quiet: true }, worker_shared.clone(), ctx.clone());
                                     }
                                 }
                             }
@@ -605,49 +556,6 @@ fn sensitivity_label(v: i64) -> &'static str {
     }
 }
 
-/// Finds `resonate.exe` next to this GUI binary and makes sure the daemon is up.
-async fn ensure_daemon() -> bool {
-    if ipc::daemon_alive().await {
-        return true;
-    }
-    let Ok(exe) = std::env::current_exe() else { return false };
-    let dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-    let mut candidates = vec![dir.join("resonate.exe")];
-    if let Some(path) = std::env::var_os("PATH") {
-        for p in std::env::split_paths(&path) {
-            candidates.push(p.join("resonate.exe"));
-        }
-    }
-    let daemon_exe = candidates.into_iter().find(|p| p.exists());
-    if let Some(daemon_exe) = daemon_exe {
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const DETACHED_PROCESS: u32 = 0x0000_0008;
-            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let _ = std::process::Command::new(daemon_exe)
-                .arg("daemon")
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
-                .spawn();
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = std::process::Command::new(daemon_exe).arg("daemon").spawn();
-        }
-        for _ in 0..50 {
-            if ipc::daemon_alive().await {
-                return true;
-            }
-            tokio::time::sleep(Duration::from_millis(150)).await;
-        }
-    }
-    false
-}
-
 // ---------------------------------------------------------------- app
 
 impl eframe::App for Gui {
@@ -774,8 +682,6 @@ impl eframe::App for Gui {
                         if busy > 0 || tone_in_flight {
                             ui.spinner();
                             ui.label(RichText::new("Talking to headphone…").color(WARN).size(12.5));
-                        } else if !daemon_ready {
-                            pill(ui, "Service offline", BAD);
                         } else if connected {
                             pulse_dot(ui, ACCENT);
                             pill(ui, "Connected", ACCENT);

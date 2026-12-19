@@ -131,6 +131,10 @@ Every setter is still confirmed by read-back. The GUI shows a 5-band equalizer c
 `five_band` models and the live 2-band tone card otherwise. Only the Px7 S2e has been verified on
 physical hardware; other models follow the same documented RPC protocol but are untested here.
 
+Without a Bluetooth radio the BLE control channel is unavailable: BLE commands fail within about
+3 seconds with `Bluetooth radio unavailable` instead of hanging, while the wired USB-C audio path
+is still detected from the Windows registry and shown (`audioPath: usb_audio`, mix format, sink).
+
 ## Px7 S2e safety rules (enforced in code and tests)
 
 1. **ANC wire profile** — Px7 S2e uses the `OriginalPx8` profile (`off=1`, `anc=2`,

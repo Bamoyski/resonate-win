@@ -90,9 +90,15 @@ async fn default_adapter() -> Result<Adapter, BwTransportError> {
     let adapter = Adapter::default()
         .await
         .ok_or_else(|| BwTransportError::Adapter("no Bluetooth adapter available on this system".to_string()))?;
-    adapter
-        .wait_available()
+    // Never wait forever: with Bluetooth turned off (or no antenna) the WinRT radio
+    // stays unavailable indefinitely, and a hung scan blocks every CLI command.
+    tokio::time::timeout(Duration::from_secs(3), adapter.wait_available())
         .await
+        .map_err(|_| {
+            BwTransportError::Adapter(
+                "Bluetooth radio unavailable (Bluetooth is turned off or missing)".to_string(),
+            )
+        })?
         .map_err(|e| BwTransportError::Adapter(e.to_string()))?;
     Ok(adapter)
 }

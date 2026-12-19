@@ -617,7 +617,7 @@ impl eframe::App for Gui {
                     } else {
                         ui.label(RichText::new("No headphone connected").size(18.0).strong());
                         ui.add_space(4.0);
-                        ui.label(RichText::new("Wake the headphone, make sure it is paired in Windows Settings → Bluetooth & devices, and close the B&W Music app on any phone. Works over USB-C audio and Bluetooth; Px7 S2/S2e, Px8, Px7 S3, Px8 S2/S3 and Pi series are detected automatically.").size(13.0).color(MUTED));
+                        ui.label(RichText::new("Wake the headphone, make sure it is paired in Windows Settings → Bluetooth & devices, and close the B&W Music app on any phone. Works over USB-C audio and Bluetooth; Px7 S2/S2e, Px8, Px7 S3, Px8 S2/S3 and Pi series are detected automatically. Bluetooth LE is required for control; without a Bluetooth radio the wired audio path is still shown.").size(13.0).color(MUTED));
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
                             let btn = egui::Button::new(RichText::new("Connect headphone").strong().color(Color32::from_rgb(10, 25, 24))).fill(ACCENT);

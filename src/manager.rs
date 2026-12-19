@@ -553,6 +553,13 @@ impl DeviceManager {
             let s = self.state.read().await;
             (s.device_name.clone(), s.connected)
         };
+        // Without a BLE session the device name is empty, but the wired audio path is
+        // still detectable: match generic B&W endpoint/USB names instead of giving up.
+        let name = if name.is_empty() {
+            "Bowers & Wilkins".to_string()
+        } else {
+            name
+        };
         let report = audio::detect_audio_path(&name, connected);
         let mut s = self.state.write().await;
         s.audio_path = report.path.as_str().to_string();

@@ -772,14 +772,14 @@ impl eframe::App for Gui {
                                     .fill(ACCENT)
                                     .corner_radius(10.0_f32)
                                     .min_size(egui::vec2(0.0, 36.0));
-                                if ui.add_enabled(busy == 0 && daemon_ready, btn).clicked() {
+                                if ui.add_enabled(busy == 0 && daemon_ready, btn).on_hover_text("Opens the control connection to your headphone. It finds the headphone automatically.").clicked() {
                                     self.send("connect", &[]);
                                 }
                                 let scan = egui::Button::new(RichText::new("Scan for devices").color(TEXT))
                                     .fill(Color32::from_rgb(34, 39, 48))
                                     .corner_radius(10.0_f32)
                                     .min_size(egui::vec2(0.0, 36.0));
-                                if ui.add_enabled(busy == 0 && daemon_ready, scan).clicked() {
+                                if ui.add_enabled(busy == 0 && daemon_ready, scan).on_hover_text("Only lists nearby Bluetooth devices. Nothing is connected until you press Connect.").clicked() {
                                     self.show_devices = true;
                                     let _ = self.tx.send(UiCmd::Devices);
                                 }
@@ -791,6 +791,8 @@ impl eframe::App for Gui {
                                     self.show_help = !self.show_help;
                                 }
                             });
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("Connect attaches to your headphone · Scan only lists what is nearby.").size(11.5).color(MUTED));
                             if let Some(err) = auto_connect_error {
                                 ui.add_space(8.0);
                                 ui.label(RichText::new(format!("Automatic reconnect: {err}")).size(12.0).color(WARN));
@@ -1123,7 +1125,7 @@ impl Gui {
         if !self.show_devices {
             return;
         }
-        card(ui, Some(("DEVICES", BLUE)), |ui| {
+        card(ui, Some(("NEARBY DEVICES", BLUE)), |ui| {
             if scanning || busy > 0 {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -1132,6 +1134,8 @@ impl Gui {
             } else if devices.is_empty() {
                 ui.label(RichText::new("No devices seen yet. Press “Scan for devices” while the headphone is awake.").size(12.5).color(MUTED));
             } else {
+                ui.label(RichText::new("Found nearby. Press Connect on one to open the control connection.").size(11.5).color(MUTED));
+                ui.add_space(4.0);
                 for d in devices {
                     let raw_name = d["name"].as_str().unwrap_or("").to_string();
                     let shown = if raw_name.to_ascii_lowercase().contains("bwhp") {
@@ -1152,7 +1156,7 @@ impl Gui {
                             pill(ui, "connected", ACCENT);
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add_enabled(busy == 0, egui::Button::new("Connect")).clicked() {
+                            if ui.add_enabled(busy == 0, egui::Button::new("Connect")).on_hover_text("Open the control connection to this device.").clicked() {
                                 let arg = if raw_name.is_empty() { "auto".to_string() } else { raw_name.clone() };
                                 self.send("connect", &[arg.as_str()]);
                             }

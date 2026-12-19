@@ -1,0 +1,12 @@
+# Build output
+/target/
+
+# Local logs and scratch output
+*.log
+rlog.txt
+rout.txt
+derr.txt
+dout.txt
+
+# Packaged binaries (published as GitHub release assets instead)
+/dist/

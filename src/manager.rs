@@ -738,23 +738,17 @@ impl DeviceManager {
             .unwrap_or("auto")
             .to_lowercase();
 
-        // Look at BLE devices (connected + short scan) to classify vendor.
+        // One scan pass is enough: scan_devices() already includes connected devices,
+        // and each adapter call can wait up to 3 s when the Bluetooth radio is off.
         if self.verbose() {
             eprintln!("[connect] selector={:?} explicit={:?}; looking for devices…", selector, explicit_target);
         }
-        let mut candidates: Vec<BwDeviceInfo> = bw_gatt::connected_devices().await;
-        if self.verbose() {
-            eprintln!("[connect] connected candidates={}", candidates.len());
-        }
+        let mut candidates: Vec<BwDeviceInfo> = Vec::new();
         if let Ok(scanned) = bw_gatt::scan_devices(Duration::from_millis(3500)).await {
-            for d in scanned {
-                if !candidates.iter().any(|c| c.identifier == d.identifier) {
-                    candidates.push(d);
-                }
-            }
+            candidates = scanned;
         }
         if self.verbose() {
-            eprintln!("[connect] candidates after scan={}", candidates.len());
+            eprintln!("[connect] candidates={}", candidates.len());
         }
 
         let matches = |d: &BwDeviceInfo| -> bool {
@@ -1363,7 +1357,7 @@ impl DeviceManager {
             "status" => {
                 let s = self.state.read().await;
                 let data: Value = serde_json::from_str(&s.to_json_pretty()).unwrap_or(Value::Null);
-                Response::ok(0, s.to_json_pretty(), Some(data))
+                Response::ok(0, "Status refreshed.", Some(data))
             }
             "battery" => {
                 let s = self.state.read().await;

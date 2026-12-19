@@ -51,6 +51,7 @@ fn border() -> Stroke {
 struct Shared {
     status: Option<Value>,
     last_message: String,
+    last_message_at: Option<Instant>,
     last_ok: bool,
     busy: u32,
     devices: Vec<Value>,
@@ -164,6 +165,7 @@ impl Gui {
                                             s.busy = s.busy.saturating_sub(1);
                                             s.last_ok = resp.ok;
                                             s.last_message = resp.message;
+                                            s.last_message_at = Some(Instant::now());
                                         } else {
                                             // Background auto-connect: keep its outcome out of the
                                             // user-facing message bar.
@@ -199,6 +201,7 @@ impl Gui {
                                         s.tone_hold_until = Some(Instant::now() + TONE_SETTLE);
                                         s.last_ok = resp.ok;
                                         s.last_message = resp.message;
+                                        s.last_message_at = Some(Instant::now());
                                         if !resp.ok {
                                             s.tone_failures = s.tone_failures.wrapping_add(1);
                                         }
@@ -219,6 +222,7 @@ impl Gui {
                                         }
                                         s.last_ok = resp.ok;
                                         s.last_message = resp.message;
+                                        s.last_message_at = Some(Instant::now());
                                     }
                                     ctx.request_repaint();
                                 }
@@ -249,12 +253,23 @@ impl Gui {
                                     // Auto-connect on launch and auto-reconnect if the headphone restarts.
                                     if connected {
                                         next_auto_connect = tokio::time::Instant::now() + Duration::from_secs(2);
-                                    } else if tokio::time::Instant::now() >= next_auto_connect
-                                        && !worker_shared.lock().unwrap().quiet_in_flight
-                                    {
-                                        next_auto_connect = tokio::time::Instant::now() + Duration::from_secs(20);
-                                        worker_shared.lock().unwrap().quiet_in_flight = true;
-                                        spawn_cmd(UiCmd::Run { command: "connect".into(), args: Vec::new(), quiet: true }, worker_shared.clone(), ctx.clone());
+                                    } else if tokio::time::Instant::now() >= next_auto_connect {
+                                        let (in_flight, radio_down) = {
+                                            let s = worker_shared.lock().unwrap();
+                                            (
+                                                s.quiet_in_flight,
+                                                s.auto_connect_error.as_deref().is_some_and(|e| {
+                                                    e.contains("Bluetooth radio unavailable") || e.contains("no Bluetooth adapter")
+                                                }),
+                                            )
+                                        };
+                                        if !in_flight {
+                                            // Back off harder when there is no radio at all: retrying cannot help.
+                                            next_auto_connect = tokio::time::Instant::now()
+                                                + Duration::from_secs(if radio_down { 60 } else { 20 });
+                                            worker_shared.lock().unwrap().quiet_in_flight = true;
+                                            spawn_cmd(UiCmd::Run { command: "connect".into(), args: Vec::new(), quiet: true }, worker_shared.clone(), ctx.clone());
+                                        }
                                     }
                                 }
                             }
@@ -606,6 +621,16 @@ fn demo_status() -> Option<Value> {
     }))
 }
 
+/// Collapses a message to a single short line for the InfoBar.
+fn one_line(s: &str) -> String {
+    let collapsed = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() > 220 {
+        collapsed.chars().take(217).collect::<String>() + "…"
+    } else {
+        collapsed
+    }
+}
+
 fn mode_label(mode: &str) -> &'static str {
     match mode {
         "anc" | "noise_cancellation" => "Noise cancellation",
@@ -640,12 +665,13 @@ impl eframe::App for Gui {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(250));
 
-        let (status, busy, last_message, last_ok, devices, scanning, tone_in_flight, tone_hold_until, tone_failures, auto_connect_error) = {
+        let (status, busy, last_message, last_message_at, last_ok, devices, scanning, tone_in_flight, tone_hold_until, tone_failures, auto_connect_error) = {
             let s = self.shared.lock().unwrap();
             (
                 s.status.clone(),
                 s.busy,
                 s.last_message.clone(),
+                s.last_message_at,
                 s.last_ok,
                 s.devices.clone(),
                 s.scanning,
@@ -654,6 +680,13 @@ impl eframe::App for Gui {
                 s.tone_failures,
                 s.auto_connect_error.clone(),
             )
+        };
+        // Messages are transient: one line, truncated, and they expire so nothing
+        // can get stuck on screen.
+        let last_message = if last_message_at.map(|t| t.elapsed() < Duration::from_secs(12)).unwrap_or(false) {
+            one_line(&last_message)
+        } else {
+            String::new()
         };
         let status = if std::env::var_os("RESONATE_GUI_DEMO").is_some() {
             demo_status().unwrap_or(Value::Null)
@@ -763,9 +796,7 @@ impl eframe::App for Gui {
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.add_space(4.0);
-                    if !daemon_note(ui, &status, connected, busy, tone_in_flight) {
-                        return;
-                    }
+                    sidebar_status(ui, &status, connected, busy, tone_in_flight, &audio_path);
                 });
             });
 
@@ -832,41 +863,58 @@ impl eframe::App for Gui {
     }
 }
 
-fn daemon_note(ui: &mut egui::Ui, status: &Value, connected: bool, busy: u32, tone_in_flight: bool) -> bool {
-    let model = status["modelName"].as_str().unwrap_or("");
-    let battery = status["batteryPercent"].as_i64();
-    if !model.is_empty() {
-        ui.label(RichText::new(model).size(12.0).color(MUTED));
-    }
-    if let Some(b) = battery {
-        if b >= 0 {
-            let charging = status["isCharging"].as_bool().unwrap_or(false);
-            ui.label(
-                RichText::new(if charging { format!("{b}% · charging") } else { format!("{b}%") })
-                    .size(12.0)
-                    .color(if charging { ACCENT } else { MUTED }),
-            );
-        }
-    }
-    ui.add_space(6.0);
-    if busy > 0 || tone_in_flight {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label(RichText::new("Working…").size(12.0).color(WARN));
+fn sidebar_status(ui: &mut egui::Ui, status: &Value, connected: bool, busy: u32, tone_in_flight: bool, audio_path: &str) {
+    egui::Frame::new()
+        .fill(CARD)
+        .corner_radius(8.0_f32)
+        .inner_margin(egui::Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                if busy > 0 || tone_in_flight {
+                    ui.spinner();
+                    ui.label(RichText::new("Working…").size(12.5).color(WARN));
+                } else if connected {
+                    pulse_dot(ui, SUCCESS);
+                    ui.label(RichText::new("Connected").size(12.5).color(TEXT));
+                } else {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                    ui.painter().circle_filled(rect.center(), 4.0, MUTED);
+                    ui.label(RichText::new("Not connected").size(12.5).color(MUTED));
+                }
+            });
+            if connected {
+                let model = status["modelName"].as_str().unwrap_or("");
+                if !model.is_empty() {
+                    ui.label(RichText::new(model).size(11.5).color(MUTED));
+                }
+                if let Some(b) = status["batteryPercent"].as_i64() {
+                    if b >= 0 {
+                        ui.add_space(5.0);
+                        battery_bar(ui, b, status["isCharging"].as_bool().unwrap_or(false));
+                        ui.label(RichText::new(format!("{b}% · {}", path_label(audio_path))).size(11.0).color(MUTED));
+                    }
+                }
+            } else {
+                ui.label(RichText::new("Bluetooth LE control").size(11.0).color(MUTED));
+            }
         });
-    } else if connected {
-        ui.horizontal(|ui| {
-            pulse_dot(ui, SUCCESS);
-            ui.label(RichText::new("Connected").size(12.5).color(TEXT));
-        });
+}
+
+fn battery_bar(ui: &mut egui::Ui, percent: i64, charging: bool) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 5.0), egui::Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, 2.5, Color32::from_rgb(58, 58, 58));
+    let w = rect.width() * (percent.clamp(0, 100) as f32 / 100.0);
+    let fill = egui::Rect::from_min_size(rect.min, egui::vec2(w, rect.height()));
+    let color = if charging {
+        ACCENT
+    } else if percent <= 20 {
+        BAD
     } else {
-        ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-            ui.painter().circle_filled(rect.center(), 4.0, MUTED);
-            ui.label(RichText::new("Not connected").size(12.5).color(MUTED));
-        });
-    }
-    true
+        SUCCESS
+    };
+    p.rect_filled(fill, 2.5, color);
 }
 
 impl Gui {
@@ -874,6 +922,9 @@ impl Gui {
         ui.label(RichText::new(title).size(26.0).color(TEXT));
         ui.label(RichText::new(subtitle).size(12.5).color(MUTED));
         ui.add_space(8.0);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+        ui.painter().rect_filled(rect, 0.0, stroke_color());
+        ui.add_space(6.0);
     }
 
     fn disconnected_hint(&mut self, ui: &mut egui::Ui, busy: u32) {
@@ -1040,7 +1091,11 @@ impl Gui {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.label(RichText::new(device_name).size(26.0).color(TEXT));
+                        ui.horizontal(|ui| {
+                            let (bar, _) = ui.allocate_exact_size(egui::vec2(3.0, 28.0), egui::Sense::hover());
+                            ui.painter().rect_filled(bar, 2.0, ACCENT);
+                            ui.label(RichText::new(device_name).size(26.0).color(TEXT));
+                        });
                         ui.horizontal_wrapped(|ui| {
                             if !model_name.is_empty() {
                                 pill(ui, model_name, VIOLET);

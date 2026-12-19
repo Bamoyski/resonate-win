@@ -25,6 +25,7 @@ on 3.5 mm the headphone is off and cannot be controlled.
 | "Access denied" while connecting | Free the headphone: Bluetooth off on your phone, close the B&W app. Then remove it in *Windows Settings › Bluetooth & devices* and pair it again. |
 | Nothing found when scanning | Wake the headphone, keep it close, and make sure Bluetooth is on in Windows. |
 | No Bluetooth at all | You can still use wired audio; control is not possible without Bluetooth LE. |
+| Window does not open (VM / no GPU driver) | The app uses Direct3D 12 with a software fallback and shows an error dialog if it cannot start. Install the latest Windows updates and try again. |
 
 Stuck? Open **Troubleshooting & help** inside the app and press **Copy diagnostics** before
 reporting the problem at <https://github.com/Bamoyski/resonate-win/issues>.

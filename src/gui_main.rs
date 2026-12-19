@@ -1192,7 +1192,25 @@ fn app_icon() -> egui::IconData {
     egui::IconData { rgba, width: N, height: N }
 }
 
-fn main() -> eframe::Result {
+/// Shows a native error dialog when the app cannot start (no console exists in a
+/// release GUI build, so a silent exit would be invisible).
+fn show_fatal(text: &str) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+        let title: Vec<u16> = "Resonate".encode_utf16().chain(Some(0)).collect();
+        let body: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+        unsafe {
+            MessageBoxW(std::ptr::null_mut(), body.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        eprintln!("{text}");
+    }
+}
+
+fn main() {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Resonate for Windows")
@@ -1201,9 +1219,14 @@ fn main() -> eframe::Result {
             .with_min_inner_size([620.0, 540.0]),
         ..Default::default()
     };
-    eframe::run_native(
+    if let Err(e) = eframe::run_native(
         "Resonate",
         options,
         Box::new(|cc| Ok(Box::new(Gui::new(cc)))),
-    )
+    ) {
+        show_fatal(&format!(
+            "Resonate could not start.\n\n{e}\n\nTips: on a VM or a PC without a GPU driver, make sure the latest Windows updates are installed. If the problem continues, report it at github.com/Bamoyski/resonate-win/issues."
+        ));
+        std::process::exit(1);
+    }
 }

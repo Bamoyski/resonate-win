@@ -1,0 +1,4 @@
+# Statically link the MSVC C runtime so the exe runs on clean Windows installs
+# (and VMs) without the Visual C++ redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

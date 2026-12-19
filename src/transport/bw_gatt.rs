@@ -358,14 +358,19 @@ impl BwSession {
             }
         }
 
+        let hint = if last_error.to_ascii_lowercase().contains("denied") {
+            "; access was denied: disconnect the headphone from your phone or the B&W Music app, then remove it in Windows Settings → Bluetooth & devices and pair it again"
+        } else {
+            ""
+        };
         let (request, request_props) = request.ok_or_else(|| {
             BwTransportError::MissingCharacteristic(format!(
-                "request {BW_REQUEST_UUID} ({last_error})"
+                "request {BW_REQUEST_UUID} ({last_error}{hint})"
             ))
         })?;
         let (response, response_props) = response.ok_or_else(|| {
             BwTransportError::MissingCharacteristic(format!(
-                "response {BW_RESPONSE_UUID} ({last_error})"
+                "response {BW_RESPONSE_UUID} ({last_error}{hint})"
             ))
         })?;
         if !request_props.write && !request_props.write_without_response {

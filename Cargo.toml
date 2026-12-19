@@ -1,6 +1,6 @@
 [package]
 name = "resonate-win"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 license = "MIT"
 description = "Windows port of Resonate: Bluetooth headphone daemon/CLI for Bowers & Wilkins (Px7 S2e) and Apple AirPods Pro 3"

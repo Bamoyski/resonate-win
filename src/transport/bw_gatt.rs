@@ -485,9 +485,16 @@ impl BwSession {
                     match msg.kind {
                         BWRPCMessageKind::Response => {
                             let key = (msg.command.namespace, msg.command.id);
-                            let waiter = pending.lock().await.get_mut(&key).and_then(|q| q.pop_front());
-                            if let Some(tx) = waiter {
-                                let _ = tx.send(msg);
+                            let mut pending = pending.lock().await;
+                            if let Some(q) = pending.get_mut(&key) {
+                                // Skip waiters whose request already timed out: the
+                                // response belongs to the next live one.
+                                while let Some(tx) = q.pop_front() {
+                                    if !tx.is_closed() {
+                                        let _ = tx.send(msg);
+                                        break;
+                                    }
+                                }
                             }
                         }
                         BWRPCMessageKind::Notification => {
@@ -554,9 +561,10 @@ impl BwSession {
             .push_back(tx);
 
         if let Err(e) = self.write_packet(&packet).await {
-            // Drop the waiter we just registered.
+            // Drop only the waiter we just registered (and any other abandoned ones);
+            // never clear the queue of live concurrent requests for this key.
             if let Some(q) = self.pending.lock().await.get_mut(&key) {
-                q.clear();
+                q.retain(|s| !s.is_closed());
             }
             return Err(e);
         }
@@ -566,7 +574,7 @@ impl BwSession {
             Ok(Err(_)) => Err(BwTransportError::ReplyTimeout(command.key())),
             Err(_) => {
                 if let Some(q) = self.pending.lock().await.get_mut(&key) {
-                    q.clear();
+                    q.retain(|s| !s.is_closed());
                 }
                 Err(BwTransportError::ReplyTimeout(command.key()))
             }

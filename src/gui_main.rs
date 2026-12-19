@@ -833,7 +833,7 @@ impl eframe::App for Gui {
                         if !connected {
                             self.welcome(ui, &status, busy, &auto_connect_error, &devices, scanning, &last_message);
                         } else {
-                            self.home(ui, &status, connected, is_bw, is_five_band, &device_name, &model_name, &audio_path, wired, battery, charging, noise_mode.clone(), ear_detection, busy, tone_in_flight, &audio_detail, &eq_preset);
+                            self.home(ui, &status, connected, is_bw, is_five_band, &device_name, &model_name, &audio_path, wired, battery, charging, noise_mode.clone(), ear_detection, busy, tone_in_flight, &audio_detail, &eq_preset, &devices, scanning);
                         }
                     }
                     Page::Sound => {
@@ -1079,6 +1079,8 @@ impl Gui {
         tone_in_flight: bool,
         audio_detail: &str,
         _eq_preset: &str,
+        devices: &[Value],
+        scanning: bool,
     ) {
         // Hero card.
         egui::Frame::new()
@@ -1134,6 +1136,12 @@ impl Gui {
                     if ui.button("Refresh").clicked() {
                         self.send("status", &[]);
                     }
+                    if ui.button(if self.show_devices { "Hide devices" } else { "Scan for devices" }).clicked() {
+                        self.show_devices = !self.show_devices;
+                        if self.show_devices && devices.is_empty() {
+                            let _ = self.tx.send(UiCmd::Devices);
+                        }
+                    }
                 });
             });
 
@@ -1180,7 +1188,7 @@ impl Gui {
         }
 
         // Devices list.
-        self.devices_card(ui, &[], false, busy);
+        self.devices_card(ui, devices, scanning, busy);
     }
 
     // ------------------------------------------------------------ Sound

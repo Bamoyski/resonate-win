@@ -59,7 +59,10 @@ impl Settings {
             std::fs::create_dir_all(parent)?;
         }
         let text = serde_json::to_string_pretty(self).unwrap_or_else(|_| "{}".to_string());
-        std::fs::write(path, text)
+        // Write-then-rename: a crash mid-write must not corrupt the settings file.
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, &path)
     }
 
     pub fn set_preferred_noise_mode(&mut self, address: &str, mode: &str) {

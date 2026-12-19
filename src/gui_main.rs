@@ -1,8 +1,12 @@
 //! Resonate GUI for Windows (egui/eframe).
 //!
-//! A small dark dashboard that talks to the `resonate` daemon over the same
-//! named pipe as the CLI. All controls send requests through the daemon and the
-//! UI only reflects state that the daemon confirmed by read-back.
+//! A dark, audio-app-style dashboard that talks to the `resonate` daemon over the
+//! same named pipe as the CLI. All controls send requests through the daemon and
+//! the UI only reflects state that the daemon confirmed by read-back.
+//!
+//! Design language (references: Sony Headphones Connect, Nothing X, Sonos,
+//! Apple's AirPods panel): one hero device card, oversized primary controls,
+//! calm cards with a single accent colour, and plain-language copy.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -10,17 +14,26 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use egui::{Color32, RichText};
+use egui::{Align2, Color32, FontId, RichText, Stroke};
 use resonate_win::ipc::{self, Request};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-const ACCENT: Color32 = Color32::from_rgb(64, 200, 180);
-const WARN: Color32 = Color32::from_rgb(240, 180, 80);
-const BAD: Color32 = Color32::from_rgb(235, 100, 100);
-const MUTED: Color32 = Color32::from_rgb(140, 150, 160);
-const CARD: Color32 = Color32::from_rgb(30, 34, 40);
-const CARD_BORDER: Color32 = Color32::from_rgb(52, 58, 66);
+// ---------------------------------------------------------------- design tokens
+const BG: Color32 = Color32::from_rgb(13, 15, 18);
+const SURFACE: Color32 = Color32::from_rgb(19, 22, 27);
+const CARD: Color32 = Color32::from_rgb(25, 29, 36);
+const CARD_INNER: Color32 = Color32::from_rgb(17, 20, 24);
+const BORDER: Color32 = Color32::from_rgb(41, 47, 57);
+const TEXT: Color32 = Color32::from_rgb(236, 242, 248);
+const MUTED: Color32 = Color32::from_rgb(138, 149, 163);
+const ACCENT: Color32 = Color32::from_rgb(70, 226, 196);
+const ACCENT_DIM: Color32 = Color32::from_rgb(24, 66, 59);
+const ON_ACCENT: Color32 = Color32::from_rgb(6, 22, 19);
+const BLUE: Color32 = Color32::from_rgb(129, 178, 255);
+const WARN: Color32 = Color32::from_rgb(245, 184, 77);
+const BAD: Color32 = Color32::from_rgb(240, 112, 112);
+const VIOLET: Color32 = Color32::from_rgb(182, 156, 255);
 
 #[derive(Default)]
 struct Shared {
@@ -76,14 +89,7 @@ struct Gui {
 
 impl Gui {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = Color32::from_rgb(18, 20, 24);
-        visuals.window_fill = CARD;
-        visuals.widgets.inactive.bg_fill = Color32::from_rgb(40, 45, 52);
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(52, 60, 70);
-        visuals.widgets.active.bg_fill = Color32::from_rgb(40, 110, 102);
-        visuals.selection.bg_fill = Color32::from_rgb(40, 110, 102);
-        cc.egui_ctx.set_visuals(visuals);
+        apply_style(&cc.egui_ctx);
 
         let shared = Arc::new(Mutex::new(Shared::default()));
         let (tx, mut rx) = mpsc::unbounded_channel::<UiCmd>();
@@ -347,6 +353,258 @@ impl Gui {
     }
 }
 
+// ---------------------------------------------------------------- styling
+
+fn apply_style(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = BG;
+    visuals.window_fill = SURFACE;
+    visuals.extreme_bg_color = CARD_INNER;
+    visuals.faint_bg_color = SURFACE;
+    visuals.hyperlink_color = ACCENT;
+    visuals.selection.bg_fill = ACCENT_DIM;
+    visuals.widgets.noninteractive.bg_fill = CARD;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    visuals.widgets.inactive.bg_fill = Color32::from_rgb(34, 39, 48);
+    visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(34, 39, 48);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    visuals.widgets.hovered.bg_fill = Color32::from_rgb(44, 51, 62);
+    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(44, 51, 62);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(66, 76, 90));
+    visuals.widgets.active.bg_fill = ACCENT_DIM;
+    visuals.widgets.active.weak_bg_fill = ACCENT_DIM;
+
+    let mut style = (*ctx.style()).clone();
+    style.visuals = visuals;
+    style.spacing.item_spacing = egui::vec2(10.0, 8.0);
+    style.spacing.button_padding = egui::vec2(14.0, 7.0);
+    style.spacing.slider_width = 230.0;
+    style.spacing.interact_size.y = 30.0;
+    style.text_styles = [
+        (egui::TextStyle::Heading, FontId::new(26.0, egui::FontFamily::Proportional)),
+        (egui::TextStyle::Body, FontId::new(14.0, egui::FontFamily::Proportional)),
+        (egui::TextStyle::Button, FontId::new(14.0, egui::FontFamily::Proportional)),
+        (egui::TextStyle::Small, FontId::new(11.5, egui::FontFamily::Proportional)),
+        (egui::TextStyle::Monospace, FontId::new(12.5, egui::FontFamily::Monospace)),
+    ]
+    .into();
+    ctx.set_style(style);
+}
+
+fn card<R>(ui: &mut egui::Ui, title: Option<(&str, Color32)>, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::new()
+        .fill(CARD)
+        .stroke(Stroke::new(1.0_f32, BORDER))
+        .corner_radius(14.0_f32)
+        .inner_margin(egui::Margin::same(16))
+        .outer_margin(egui::Margin::symmetric(0, 5))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if let Some((t, color)) = title {
+                ui.horizontal(|ui| {
+                    dot(ui, color, 6.0);
+                    ui.label(RichText::new(t).size(11.5).strong().color(MUTED));
+                });
+                ui.add_space(10.0);
+            }
+            add(ui)
+        })
+        .inner
+}
+
+fn dot(ui: &mut egui::Ui, color: Color32, radius: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(radius * 2.0 + 2.0, radius * 2.0 + 2.0), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), radius, color);
+}
+
+fn pulse_dot(ui: &mut egui::Ui, color: Color32) {
+    let t = ui.input(|i| i.time) as f32;
+    let pulse = 0.5 + 0.5 * (t * 2.2).sin();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+    let c = rect.center();
+    ui.painter().circle_filled(c, 4.0, color);
+    ui.painter().circle_stroke(
+        c,
+        4.0 + 4.0 * pulse,
+        Stroke::new(1.5_f32, color.gamma_multiply(0.65 * (1.0 - pulse))),
+    );
+}
+
+fn logo(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
+    let c = rect.center();
+    let p = ui.painter();
+    p.circle_stroke(c, 12.0, Stroke::new(2.2_f32, ACCENT));
+    p.circle_stroke(c, 6.5, Stroke::new(2.2_f32, ACCENT.gamma_multiply(0.55)));
+    p.circle_filled(c, 2.2, ACCENT);
+}
+
+fn pill(ui: &mut egui::Ui, text: &str, color: Color32) {
+    egui::Frame::new()
+        .fill(color.gamma_multiply(0.16))
+        .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.65)))
+        .corner_radius(999.0_f32)
+        .inner_margin(egui::Margin::symmetric(10, 3))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).color(color).size(12.5).strong());
+        });
+}
+
+/// A pill-shaped segmented control. `options` are (label, value, selected).
+/// Returns the newly clicked value.
+fn segmented(ui: &mut egui::Ui, enabled: bool, options: &[(&str, &str, bool)]) -> Option<String> {
+    let mut clicked = None;
+    egui::Frame::new()
+        .fill(CARD_INNER)
+        .corner_radius(11.0_f32)
+        .inner_margin(egui::Margin::same(3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                for (label, value, selected) in options {
+                    let text = RichText::new(*label).size(13.5);
+                    let btn = if *selected {
+                        egui::Button::new(text.strong().color(ON_ACCENT))
+                            .fill(ACCENT)
+                            .corner_radius(8.0_f32)
+                    } else {
+                        egui::Button::new(text.color(TEXT))
+                            .fill(Color32::TRANSPARENT)
+                            .corner_radius(8.0_f32)
+                    };
+                    if ui.add_enabled(enabled, btn.min_size(egui::vec2(0.0, 30.0))).clicked() && !*selected {
+                        clicked = Some((*value).to_string());
+                    }
+                }
+            });
+        });
+    clicked
+}
+
+/// Compact choice chips for longer option lists. `options` are (label, value, selected).
+fn chips(ui: &mut egui::Ui, enabled: bool, options: &[(&str, &str, bool)]) -> Option<String> {
+    let mut clicked = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for (label, value, selected) in options {
+            let text = RichText::new(*label).size(13.0);
+            let btn = if *selected {
+                egui::Button::new(text.strong().color(ON_ACCENT)).fill(ACCENT).corner_radius(9.0_f32)
+            } else {
+                egui::Button::new(text.color(TEXT))
+                    .fill(Color32::from_rgb(34, 39, 48))
+                    .corner_radius(9.0_f32)
+            };
+            if ui.add_enabled(enabled, btn.min_size(egui::vec2(0.0, 28.0))).clicked() && !*selected {
+                clicked = Some((*value).to_string());
+            }
+        }
+    });
+    clicked
+}
+
+/// Battery as a painted ring with the percentage in the middle.
+fn battery_ring(ui: &mut egui::Ui, percent: i64, charging: bool) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(104.0, 104.0), egui::Sense::hover());
+    let center = rect.center();
+    let radius = 42.0;
+    let painter = ui.painter();
+    painter.circle_stroke(center, radius, Stroke::new(8.0_f32, Color32::from_rgb(37, 43, 52)));
+
+    let frac = (percent.clamp(0, 100) as f32) / 100.0;
+    let color = if charging {
+        ACCENT
+    } else if percent <= 20 {
+        BAD
+    } else if percent <= 50 {
+        WARN
+    } else {
+        ACCENT
+    };
+    if frac > 0.005 {
+        let start = -std::f32::consts::FRAC_PI_2;
+        let sweep = frac * std::f32::consts::TAU;
+        let n = ((frac * 72.0).ceil() as usize).max(2);
+        let mut pts = Vec::with_capacity(n + 1);
+        for i in 0..=n {
+            let a = start + sweep * (i as f32 / n as f32);
+            pts.push(center + radius * egui::vec2(a.cos(), a.sin()));
+        }
+        painter.add(egui::Shape::line(pts, Stroke::new(8.0_f32, color)));
+    }
+    painter.text(
+        center - egui::vec2(0.0, 7.0),
+        Align2::CENTER_CENTER,
+        format!("{percent}%"),
+        FontId::new(23.0, egui::FontFamily::Proportional),
+        TEXT,
+    );
+    painter.text(
+        center + egui::vec2(0.0, 15.0),
+        Align2::CENTER_CENTER,
+        if charging { "charging" } else { "battery" },
+        FontId::new(11.0, egui::FontFamily::Proportional),
+        if charging { ACCENT } else { MUTED },
+    );
+}
+
+/// Canned status for screenshots/previews: `RESONATE_GUI_DEMO=1` (2-band) or
+/// `RESONATE_GUI_DEMO=five` (5-band). Only used when the daemon reports nothing.
+fn demo_status() -> Option<Value> {
+    let mode = std::env::var("RESONATE_GUI_DEMO").ok()?;
+    let five = mode == "five";
+    Some(serde_json::json!({
+        "connected": true,
+        "vendor": "Bowers & Wilkins",
+        "deviceName": if five { "Bowers & Wilkins Px7 S3" } else { "Bowers & Wilkins Px7 S2e" },
+        "modelName": if five { "Px7 S3" } else { "Px7 S2e" },
+        "bwClass": if five { "five_band" } else { "original_px8" },
+        "audioPath": "usb_audio",
+        "audioDetail": "USB-C audio via 'Bowers & Wilkins Px7 S2'; WASAPI mix format 48000 Hz, 2 ch, 24 bit",
+        "audioSink": "Bowers & Wilkins Px7 S2",
+        "batteryPercent": 68,
+        "isCharging": false,
+        "noiseMode": "transparency",
+        "earDetection": true,
+        "wearSensitivity": 2,
+        "standbyMinutes": 15,
+        "actionButton": "anc",
+        "bwBass": 40,
+        "bwTreble": 25,
+        "bwEqBands": [10, -20, 30, -10, 0],
+        "bwEqMode": if five { "5band" } else { "tone" },
+        "equalizerPreset": if five { "5-band EQ: [1, -2, 3, -1, 0]" } else { "Bass +4.0 dB / Treble +2.5 dB" },
+    }))
+}
+
+fn mode_label(mode: &str) -> &'static str {
+    match mode {
+        "anc" | "noise_cancellation" => "Noise Cancellation",
+        "transparency" | "ambient" => "Transparency",
+        "adaptive" => "Adaptive",
+        "off" => "Off",
+        _ => "Unknown",
+    }
+}
+
+fn path_label(path: &str) -> &'static str {
+    match path {
+        "usb_audio" => "Wired · USB-C",
+        "bt_a2dp" => "Wireless · Bluetooth",
+        "analog" => "Wired · 3.5 mm",
+        _ => "No audio",
+    }
+}
+
+fn sensitivity_label(v: i64) -> &'static str {
+    match v {
+        1 => "Low",
+        2 => "Normal",
+        3 => "High",
+        _ => "Unknown",
+    }
+}
+
 /// Finds `resonate.exe` next to this GUI binary and makes sure the daemon is up.
 async fn ensure_daemon() -> bool {
     if ipc::daemon_alive().await {
@@ -390,60 +648,7 @@ async fn ensure_daemon() -> bool {
     false
 }
 
-fn mode_label(mode: &str) -> &'static str {
-    match mode {
-        "anc" | "noise_cancellation" => "Noise Cancellation",
-        "transparency" | "ambient" => "Transparency",
-        "adaptive" => "Adaptive",
-        "off" => "Off",
-        _ => "Unknown",
-    }
-}
-
-fn path_label(path: &str) -> &'static str {
-    match path {
-        "usb_audio" => "Wired · USB-C audio",
-        "bt_a2dp" => "Wireless · Bluetooth A2DP",
-        "analog" => "Wired · 3.5 mm analog",
-        _ => "No audio path",
-    }
-}
-
-fn sensitivity_label(v: i64) -> &'static str {
-    match v {
-        1 => "Low",
-        2 => "Normal",
-        3 => "High",
-        _ => "Unknown",
-    }
-}
-
-fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::Frame::new()
-        .fill(CARD)
-        .stroke(egui::Stroke::new(1.0_f32, CARD_BORDER))
-        .corner_radius(10.0)
-        .inner_margin(egui::Margin::same(14))
-        .outer_margin(egui::Margin::symmetric(0, 6))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).size(13.0).color(MUTED).strong());
-            ui.add_space(6.0);
-            add(ui)
-        })
-        .inner
-}
-
-fn pill(ui: &mut egui::Ui, text: &str, color: Color32) {
-    egui::Frame::new()
-        .fill(color.gamma_multiply(0.22))
-        .stroke(egui::Stroke::new(1.0_f32, color.gamma_multiply(0.8)))
-        .corner_radius(12.0)
-        .inner_margin(egui::Margin::symmetric(10, 4))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).color(color).size(13.0).strong());
-        });
-}
+// ---------------------------------------------------------------- app
 
 impl eframe::App for Gui {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -465,7 +670,11 @@ impl eframe::App for Gui {
                 s.auto_connect_error.clone(),
             )
         };
-        let status = status.unwrap_or(Value::Null);
+        let status = if std::env::var_os("RESONATE_GUI_DEMO").is_some() {
+            demo_status().unwrap_or(Value::Null)
+        } else {
+            status.unwrap_or(Value::Null)
+        };
         let connected = status["connected"].as_bool().unwrap_or(false) && !status["deviceName"].as_str().unwrap_or("").is_empty();
         let vendor = status["vendor"].as_str().unwrap_or("").to_string();
         let is_bw = vendor == "Bowers & Wilkins";
@@ -554,18 +763,21 @@ impl eframe::App for Gui {
 
         // ------------------------------------------------------------ header
         egui::TopBottomPanel::top("header")
-            .frame(egui::Frame::new().fill(Color32::from_rgb(22, 25, 30)).inner_margin(egui::Margin::symmetric(20, 14)))
+            .frame(egui::Frame::new().fill(SURFACE).inner_margin(egui::Margin::symmetric(20, 12)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Resonate").size(24.0).strong().color(Color32::WHITE));
-                    ui.label(RichText::new("for Windows").size(13.0).color(MUTED));
+                    logo(ui);
+                    ui.add_space(2.0);
+                    ui.label(RichText::new("Resonate").size(21.0).strong().color(TEXT));
+                    ui.label(RichText::new("for Windows").size(12.5).color(MUTED));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if busy > 0 || tone_in_flight {
                             ui.spinner();
-                            ui.label(RichText::new("Talking to headphone…").color(WARN));
+                            ui.label(RichText::new("Talking to headphone…").color(WARN).size(12.5));
                         } else if !daemon_ready {
-                            pill(ui, "Daemon offline", BAD);
+                            pill(ui, "Service offline", BAD);
                         } else if connected {
+                            pulse_dot(ui, ACCENT);
                             pill(ui, "Connected", ACCENT);
                         } else {
                             pill(ui, "Not connected", MUTED);
@@ -574,16 +786,17 @@ impl eframe::App for Gui {
                 });
             });
 
-        // ------------------------------------------------------------ footer (message bar)
+        // ------------------------------------------------------------ footer
         egui::TopBottomPanel::bottom("footer")
-            .frame(egui::Frame::new().fill(Color32::from_rgb(22, 25, 30)).inner_margin(egui::Margin::symmetric(20, 10)))
+            .frame(egui::Frame::new().fill(SURFACE).inner_margin(egui::Margin::symmetric(20, 9)))
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if last_message.is_empty() {
-                        ui.label(RichText::new("Ready.").color(MUTED));
+                        ui.label(RichText::new("Ready.").color(MUTED).size(12.5));
                     } else {
-                        let color = if last_ok { Color32::from_rgb(190, 230, 220) } else { Color32::from_rgb(255, 170, 160) };
-                        ui.label(RichText::new(last_message.clone()).color(color));
+                        let color = if last_ok { Color32::from_rgb(177, 224, 213) } else { Color32::from_rgb(255, 170, 160) };
+                        ui.label(RichText::new(if last_ok { "›" } else { "!" }).strong().color(color));
+                        ui.label(RichText::new(last_message.clone()).color(color).size(12.5));
                     }
                 });
             });
@@ -591,44 +804,166 @@ impl eframe::App for Gui {
         // ------------------------------------------------------------ body
         egui::CentralPanel::default().show(ctx, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.add_space(4.0);
+                ui.add_space(8.0);
 
-                // Device / connection card
-                card(ui, "DEVICE", |ui| {
-                    if connected {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(device_name.clone()).size(22.0).strong());
-                            let model = status["modelName"].as_str().unwrap_or("");
-                            if !model.is_empty() && model != device_name {
-                                ui.label(RichText::new(format!("· {model}")).size(15.0).color(MUTED));
+                // ============================================ not connected
+                if !connected {
+                    egui::Frame::new()
+                        .fill(CARD)
+                        .stroke(Stroke::new(1.0_f32, BORDER))
+                        .corner_radius(18.0_f32)
+                        .inner_margin(egui::Margin::same(24))
+                        .outer_margin(egui::Margin::symmetric(0, 6))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.vertical_centered(|ui| {
+                                let (rect, _) = ui.allocate_exact_size(egui::vec2(64.0, 64.0), egui::Sense::hover());
+                                let c = rect.center();
+                                let p = ui.painter();
+                                p.circle_filled(c, 30.0, ACCENT.gamma_multiply(0.06));
+                                p.circle_filled(c, 22.0, ACCENT.gamma_multiply(0.08));
+                                p.circle_stroke(c, 28.0, Stroke::new(3.0_f32, ACCENT));
+                                p.circle_stroke(c, 16.0, Stroke::new(3.0_f32, ACCENT.gamma_multiply(0.5)));
+                                p.circle_filled(c, 5.0, ACCENT);
+                                ui.add_space(8.0);
+                                ui.label(RichText::new("Let's get you listening").size(26.0).strong().color(TEXT));
+                                ui.label(RichText::new("Resonate controls Bowers & Wilkins headphones over Bluetooth LE and shows AirPods for audio.").size(13.5).color(MUTED));
+                            });
+                            ui.add_space(16.0);
+                            ui.columns(2, |cols| {
+                                let steps = [
+                                    ("1", "Power on", "Turn the headphone on and keep it close to the PC."),
+                                    ("2", "Pair once", "Windows Settings › Bluetooth & devices › Add device."),
+                                    ("3", "Free it up", "Close the B&W Music app and disconnect your phone."),
+                                    ("4", "Connect", "Press the button below; everything else is automatic."),
+                                ];
+                                for (i, (n, title, text)) in steps.iter().enumerate() {
+                                    let col = &mut cols[i % 2];
+                                    egui::Frame::new()
+                                        .fill(CARD_INNER)
+                                        .corner_radius(12.0_f32)
+                                        .inner_margin(egui::Margin::same(12))
+                                        .outer_margin(egui::Margin::symmetric(0, 4))
+                                        .show(col, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal(|ui| {
+                                                egui::Frame::new()
+                                                    .fill(ACCENT_DIM)
+                                                    .corner_radius(999.0_f32)
+                                                    .inner_margin(egui::Margin::symmetric(8, 2))
+                                                    .show(ui, |ui| {
+                                                        ui.label(RichText::new(*n).strong().color(ACCENT).size(12.0));
+                                                    });
+                                                ui.label(RichText::new(*title).strong().size(14.0).color(TEXT));
+                                            });
+                                            ui.label(RichText::new(*text).size(12.5).color(MUTED));
+                                        });
+                                }
+                            });
+                            ui.add_space(14.0);
+                            ui.horizontal_wrapped(|ui| {
+                                let btn = egui::Button::new(RichText::new("Connect headphone").strong().color(ON_ACCENT))
+                                    .fill(ACCENT)
+                                    .corner_radius(10.0_f32)
+                                    .min_size(egui::vec2(0.0, 36.0));
+                                if ui.add_enabled(busy == 0 && daemon_ready, btn).clicked() {
+                                    self.send("connect", &[]);
+                                }
+                                let scan = egui::Button::new(RichText::new("Scan for devices").color(TEXT))
+                                    .fill(Color32::from_rgb(34, 39, 48))
+                                    .corner_radius(10.0_f32)
+                                    .min_size(egui::vec2(0.0, 36.0));
+                                if ui.add_enabled(busy == 0 && daemon_ready, scan).clicked() {
+                                    self.show_devices = true;
+                                    let _ = self.tx.send(UiCmd::Devices);
+                                }
+                                let help = egui::Button::new(
+                                    RichText::new(if self.show_help { "Hide help" } else { "Troubleshooting & help" }).color(MUTED),
+                                )
+                                .fill(Color32::TRANSPARENT);
+                                if ui.add_enabled(busy == 0, help).clicked() {
+                                    self.show_help = !self.show_help;
+                                }
+                            });
+                            if let Some(err) = auto_connect_error {
+                                ui.add_space(8.0);
+                                ui.label(RichText::new(format!("Automatic reconnect: {err}")).size(12.0).color(WARN));
                             }
                         });
-                        ui.add_space(6.0);
-                        ui.horizontal_wrapped(|ui| {
-                            let color = match audio_path.as_str() {
-                                "bt_a2dp" => Color32::from_rgb(130, 180, 255),
-                                "usb_audio" => ACCENT,
-                                _ => MUTED,
-                            };
-                            pill(ui, path_label(&audio_path), color);
+
+                    if self.show_help {
+                        card(ui, Some(("TROUBLESHOOTING", WARN)), |ui| {
+                            for (title, text) in [
+                                ("Bluetooth is off or missing?", "Control needs Bluetooth LE. Without it you can still listen over USB-C or 3.5 mm: the wired audio path still shows up here, and the headphone's own buttons change ANC."),
+                                ("“Access denied” while connecting?", "Another device holds the headphone's Bluetooth: turn Bluetooth off on your phone, close the B&W Music app, then remove the headphone in Windows Settings › Bluetooth & devices and pair it again."),
+                                ("Connected but nothing changes?", "Every control is confirmed by the headphone before the screen updates. If a change is rejected, the old value snaps back and the reason appears in the bar at the bottom."),
+                            ] {
+                                ui.label(RichText::new(title).strong().size(14.0).color(TEXT));
+                                ui.label(RichText::new(text).size(12.5).color(MUTED));
+                                ui.add_space(8.0);
+                            }
+                            if ui.button("Copy diagnostics to clipboard").clicked() {
+                                let diag = format!(
+                                    "resonate-win\nmodel: {}\nbwClass: {bw_class}\naudioPath: {audio_path}\nlastMessage: {last_message}\nstatus: {}",
+                                    status["modelName"].as_str().unwrap_or(""),
+                                    serde_json::to_string_pretty(&status).unwrap_or_default()
+                                );
+                                ui.ctx().copy_text(diag);
+                            }
+                        });
+                    }
+
+                    self.devices_card(ui, &devices, scanning, busy);
+
+                    ui.add_space(10.0);
+                    ui.label(RichText::new("Every change is confirmed by a read-back from the headphone before the dashboard updates.").size(11.0).color(MUTED));
+                    return;
+                }
+
+                // ============================================ connected
+                // Hero device card.
+                egui::Frame::new()
+                    .fill(CARD)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .corner_radius(16.0_f32)
+                    .inner_margin(egui::Margin::same(18))
+                    .outer_margin(egui::Margin::symmetric(0, 5))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(device_name.clone()).size(26.0).strong().color(TEXT));
+                                let model = status["modelName"].as_str().unwrap_or("");
+                                ui.horizontal_wrapped(|ui| {
+                                    if !model.is_empty() {
+                                        pill(ui, model, VIOLET);
+                                    }
+                                    let path_color = match audio_path.as_str() {
+                                        "bt_a2dp" => BLUE,
+                                        "usb_audio" => ACCENT,
+                                        _ => MUTED,
+                                    };
+                                    pill(ui, path_label(&audio_path), path_color);
+                                    if !is_bw {
+                                        pill(ui, "Apple · audio only", WARN);
+                                    }
+                                    if wired {
+                                        pill(ui, "BLE control active on USB-C", ACCENT);
+                                    }
+                                });
+                                if !audio_detail.is_empty() {
+                                    ui.add_space(4.0);
+                                    ui.label(RichText::new(audio_detail.clone()).size(11.5).color(MUTED));
+                                }
+                            });
                             if let Some(b) = battery {
                                 if b >= 0 {
-                                    let text = if charging { format!("{b}% · charging") } else { format!("{b}%") };
-                                    let bc = if charging { ACCENT } else if b <= 20 { BAD } else { Color32::from_rgb(190, 230, 220) };
-                                    pill(ui, &text, bc);
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        battery_ring(ui, b, charging);
+                                    });
                                 }
                             }
-                            if !is_bw {
-                                pill(ui, "Apple · audio only", WARN);
-                            }
-                            if wired {
-                                pill(ui, "BLE control stays active on USB-C", ACCENT);
-                            }
                         });
-                        if !audio_detail.is_empty() {
-                            ui.add_space(6.0);
-                            ui.label(RichText::new(audio_detail.clone()).size(12.0).color(MUTED));
-                        }
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
                             if ui.button("Disconnect").clicked() {
@@ -644,145 +979,49 @@ impl eframe::App for Gui {
                                 }
                             }
                         });
-                    } else {
-                        ui.label(RichText::new("Let's connect your headphone").size(22.0).strong());
-                        ui.add_space(2.0);
-                        ui.label(RichText::new("Resonate controls Bowers & Wilkins headphones over Bluetooth LE and shows AirPods for audio.").size(13.0).color(MUTED));
-                        ui.add_space(12.0);
-                        for (n, text) in [
-                            ("1", "Turn the headphone on and keep it close to the PC."),
-                            ("2", "Pair it once in Windows Settings → Bluetooth & devices."),
-                            ("3", "Close the B&W Music app on your phone — it can hold the connection."),
-                            ("4", "Press Connect headphone below."),
-                        ] {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(format!("{n}.")).strong().color(ACCENT));
-                                ui.label(RichText::new(text).size(13.5));
-                            });
-                        }
-                        ui.add_space(12.0);
-                        ui.horizontal_wrapped(|ui| {
-                            let btn = egui::Button::new(RichText::new("Connect headphone").strong().color(Color32::from_rgb(10, 25, 24))).fill(ACCENT).min_size(egui::vec2(0.0, 34.0));
-                            if ui.add_enabled(busy == 0 && daemon_ready, btn).clicked() {
-                                self.send("connect", &[]);
-                            }
-                            if ui.add_enabled(busy == 0 && daemon_ready, egui::Button::new("Scan for devices").min_size(egui::vec2(0.0, 34.0))).clicked() {
-                                self.show_devices = true;
-                                let _ = self.tx.send(UiCmd::Devices);
-                            }
-                            if ui.add_enabled(busy == 0, egui::Button::new(if self.show_help { "Hide help" } else { "Troubleshooting & help" })).clicked() {
-                                self.show_help = !self.show_help;
-                            }
-                        });
-                        if let Some(err) = auto_connect_error {
-                            ui.add_space(6.0);
-                            ui.label(RichText::new(format!("Automatic reconnect: {err}")).size(12.0).color(WARN));
-                        }
-                        if self.show_help {
-                            ui.add_space(10.0);
-                            ui.separator();
-                            ui.add_space(6.0);
-                            ui.label(RichText::new("Bluetooth is off or missing?").strong().size(14.0));
-                            ui.label(RichText::new("Control needs Bluetooth LE. Without it you can still listen over USB-C or 3.5 mm: the wired audio path still shows up here, and the headphone's own buttons change ANC.").size(12.5).color(MUTED));
-                            ui.add_space(6.0);
-                            ui.label(RichText::new("“Access denied” while connecting?").strong().size(14.0));
-                            ui.label(RichText::new("Another device holds the headphone's Bluetooth: turn Bluetooth off on your phone, close the B&W Music app, then remove the headphone in Windows Settings → Bluetooth & devices and pair it again.").size(12.5).color(MUTED));
-                            ui.add_space(6.0);
-                            ui.label(RichText::new("Connected but nothing changes?").strong().size(14.0));
-                            ui.label(RichText::new("Every control is confirmed by the headphone before the screen updates. If a change is rejected, the old value snaps back and the reason appears in the bar at the bottom.").size(12.5).color(MUTED));
-                            ui.add_space(8.0);
-                            if ui.button("Copy diagnostics to clipboard").clicked() {
-                                let diag = format!(
-                                    "resonate-win\nmodel: {}\nbwClass: {bw_class}\naudioPath: {audio_path}\nlastMessage: {last_message}\nstatus: {}",
-                                    status["modelName"].as_str().unwrap_or(""),
-                                    serde_json::to_string_pretty(&status).unwrap_or_default()
-                                );
-                                ui.ctx().copy_text(diag);
-                            }
-                        }
-                    }
+                    });
 
-                    if self.show_devices {
-                        ui.add_space(10.0);
-                        ui.separator();
-                        ui.add_space(6.0);
-                        if scanning || busy > 0 {
-                            ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.label(RichText::new("Scanning Bluetooth LE…").color(MUTED));
-                            });
-                        } else if devices.is_empty() {
-                            ui.label(RichText::new("No devices seen yet. Press “Scan for devices” while the headphone is awake.").size(13.0).color(MUTED));
-                        } else {
-                            for d in &devices {
-                                let raw_name = d["name"].as_str().unwrap_or("").to_string();
-                                let shown = if raw_name.to_ascii_lowercase().contains("bwhp") {
-                                    "Bowers & Wilkins headphone (LE_BWHP)".to_string()
-                                } else if raw_name.is_empty() {
-                                    d["identifier"].as_str().unwrap_or("Unknown").to_string()
-                                } else {
-                                    raw_name.clone()
-                                };
-                                let addr = d["address"].as_str().unwrap_or("").to_string();
-                                let is_connected = d["connected"].as_bool().unwrap_or(false);
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new(shown).strong());
-                                    if !addr.is_empty() {
-                                        ui.label(RichText::new(addr).color(MUTED).size(12.0));
-                                    }
-                                    if is_connected {
-                                        ui.label(RichText::new("connected").color(ACCENT).size(12.0));
-                                    }
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if ui.add_enabled(busy == 0, egui::Button::new("Connect")).clicked() {
-                                            let arg = if raw_name.is_empty() { "auto".to_string() } else { raw_name.clone() };
-                                            self.send("connect", &[arg.as_str()]);
-                                        }
-                                    });
-                                });
-                            }
-                        }
-                    }
-                });
-
-                if !connected {
-                    return;
-                }
+                self.devices_card(ui, &devices, scanning, busy);
 
                 // ------------------------------------------------ B&W panels
                 if is_bw {
-                    // Listening mode
-                    card(ui, "LISTENING MODE · ANC", |ui| {
-                        ui.horizontal(|ui| {
-                            for (value, label) in [("off", "Off"), ("anc", "Noise Cancellation"), ("transparency", "Transparency")] {
-                                let selected = noise_mode == value;
-                                let text = if selected { RichText::new(label).strong().color(Color32::from_rgb(8, 24, 22)) } else { RichText::new(label) };
-                                let btn = egui::Button::new(text).fill(if selected { ACCENT } else { Color32::from_rgb(40, 45, 52) }).min_size(egui::vec2(0.0, 34.0));
-                                if ui.add_enabled(busy == 0, btn).clicked() && !selected {
-                                    self.send("anc", &[value]);
-                                }
-                            }
-                        });
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(format!("Current: {}", mode_label(&noise_mode))).size(12.0).color(MUTED));
+                    // Listening mode.
+                    card(ui, Some(("LISTENING MODE", ACCENT)), |ui| {
+                        if let Some(mode) = segmented(
+                            ui,
+                            busy == 0,
+                            &[
+                                ("Off", "off", noise_mode == "off"),
+                                ("Noise cancellation", "anc", noise_mode == "anc" || noise_mode == "noise_cancellation"),
+                                ("Transparency", "transparency", noise_mode == "transparency" || noise_mode == "ambient"),
+                            ],
+                        ) {
+                            self.send("anc", &[mode.as_str()]);
+                        }
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(format!("Current: {}", mode_label(&noise_mode))).size(11.5).color(MUTED));
                     });
 
-                    // Tone controls / equalizer (routed by the detected B&W model class)
+                    // Equalizer.
                     if is_five_band {
-                        card(ui, "EQUALIZER · 5-BAND", |ui| {
-                            let labels = ["Band 1 (low)", "Band 2", "Band 3 (mid)", "Band 4", "Band 5 (high)"];
+                        card(ui, Some(("EQUALIZER · 5-BAND", ACCENT)), |ui| {
+                            let labels = ["Low", "Low-mid", "Mid", "High-mid", "High"];
                             for i in 0..5 {
                                 ui.horizontal(|ui| {
-                                    ui.label(labels[i]);
-                                    let resp = ui.add(egui::Slider::new(&mut self.eq5_db[i], -6.0..=6.0).step_by(0.5).suffix(" dB"));
+                                    ui.label(RichText::new(labels[i]).size(13.0).color(TEXT));
+                                    let resp = ui.add(egui::Slider::new(&mut self.eq5_db[i], -6.0..=6.0).step_by(0.5));
                                     if resp.changed() {
                                         self.eq5_dirty = true;
                                     }
+                                    let db = self.eq5_db[i];
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.label(RichText::new(format!("{db:+.1} dB")).size(12.0).color(ACCENT).monospace());
+                                    });
                                 });
                             }
-                            ui.add_space(6.0);
+                            ui.add_space(8.0);
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("5-band EQ · changes are sent only when you press Apply, then confirmed by read-back.").size(12.0).color(MUTED));
+                                ui.label(RichText::new("Sent only when you press Apply, then confirmed by read-back.").size(11.5).color(MUTED));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     if ui.add_enabled(busy == 0, egui::Button::new("Reset to flat")).clicked() {
                                         self.eq5_db = [0.0; 5];
@@ -801,178 +1040,168 @@ impl eframe::App for Gui {
                             });
                             if !eq_preset.is_empty() {
                                 ui.add_space(4.0);
-                                ui.label(RichText::new(format!("Confirmed by headphone: {eq_preset}")).size(12.0).color(MUTED));
+                                ui.label(RichText::new(format!("Confirmed by headphone: {eq_preset}")).size(11.5).color(MUTED));
                             }
                         });
                     } else {
-                    card(ui, "TONE CONTROLS · 2-BAND BASS / TREBLE", |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label("Bass");
-                            let resp = ui.add(egui::Slider::new(&mut self.bass_db, -6.0..=6.0).step_by(0.5).suffix(" dB"));
-                            if resp.drag_started() {
-                                self.tone_dragging = true;
-                            }
-                            if resp.changed() {
-                                self.tone_dirty = true;
-                                self.tone_last_edit = Some(Instant::now());
-                            }
-                            if resp.drag_stopped() {
-                                self.tone_dragging = false;
-                                // Release = apply now (next frame), no extra debounce wait.
-                                self.tone_last_edit = Some(Instant::now().checked_sub(TONE_DEBOUNCE).unwrap_or_else(Instant::now));
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Treble");
-                            let resp = ui.add(egui::Slider::new(&mut self.treble_db, -6.0..=6.0).step_by(0.5).suffix(" dB"));
-                            if resp.drag_started() {
-                                self.tone_dragging = true;
-                            }
-                            if resp.changed() {
-                                self.tone_dirty = true;
-                                self.tone_last_edit = Some(Instant::now());
-                            }
-                            if resp.drag_stopped() {
-                                self.tone_dragging = false;
-                                self.tone_last_edit = Some(Instant::now().checked_sub(TONE_DEBOUNCE).unwrap_or_else(Instant::now));
-                            }
-                        });
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            if tone_in_flight {
-                                ui.spinner();
-                                ui.label(RichText::new("Sending to headphone and reading back…").size(12.0).color(WARN));
-                            } else if self.tone_dirty {
-                                ui.label(RichText::new("Release the slider (or pause) to apply.").size(12.0).color(MUTED));
-                            } else {
-                                ui.label(RichText::new("Live: release the slider and the change is applied and confirmed by read-back.").size(12.0).color(MUTED));
-                            }
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.add_enabled(busy == 0 && !tone_in_flight, egui::Button::new("Reset to flat")).clicked() {
-                                    self.bass_db = 0.0;
-                                    self.treble_db = 0.0;
-                                    self.tone_dirty = false;
-                                    self.tone_dragging = false;
-                                    self.tone_last_edit = None;
-                                    self.tone_assumed = Some((0.0, 0.0));
-                                    self.shared.lock().unwrap().tone_in_flight = true;
-                                    let _ = self.tx.send(UiCmd::SetTone { bass: None, treble: None, flat: true });
-                                }
-                            });
-                        });
-                        if !eq_preset.is_empty() {
-                            ui.add_space(4.0);
-                            ui.label(RichText::new(format!("Confirmed by headphone: {eq_preset}")).size(12.0).color(MUTED));
-                        }
-                        ui.label(RichText::new(format!("Applied once per slider release (or per 0.5 dB keyboard step), never mid-drag. {} uses 2-band bass/treble; 5-band EQ commands are never sent to it.", if device_name.is_empty() { "This headphone" } else { device_name.as_str() })).size(11.0).color(MUTED));
-                    });
-                    }
-
-                    // Wear sensor
-                    let mut wear_tip = "Pick a sensitivity level above to see what it does.";
-                    card(ui, "WEAR DETECTION & AUTO-PAUSE", |ui| {
-                        ui.label(RichText::new("Pauses your music when you take the headphones off and resumes it when you put them back on. The headphone handles this itself, so the app never fakes media keys or double-pauses.").size(12.5).color(MUTED));
-                        ui.add_space(8.0);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new("Wear detection").strong());
-                            for (value, label, selected) in [("on", "On", ear_detection), ("off", "Off", !ear_detection)] {
-                                let text = if selected { RichText::new(label).strong().color(Color32::from_rgb(8, 24, 22)) } else { RichText::new(label) };
-                                let btn = egui::Button::new(text).fill(if selected { ACCENT } else { Color32::from_rgb(40, 45, 52) }).min_size(egui::vec2(62.0, 30.0));
-                                if ui.add_enabled(busy == 0, btn).clicked() && !selected {
-                                    self.send("wear-sensor", &[value]);
-                                }
+                        card(ui, Some(("TONE · BASS / TREBLE", ACCENT)), |ui| {
+                            for (label, value) in [("Bass", &mut self.bass_db), ("Treble", &mut self.treble_db)] {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(label).size(13.0).color(TEXT));
+                                    let resp = ui.add(egui::Slider::new(value, -6.0..=6.0).step_by(0.5));
+                                    if resp.drag_started() {
+                                        self.tone_dragging = true;
+                                    }
+                                    if resp.changed() {
+                                        self.tone_dirty = true;
+                                        self.tone_last_edit = Some(Instant::now());
+                                    }
+                                    if resp.drag_stopped() {
+                                        self.tone_dragging = false;
+                                        // Release = apply now (next frame), no extra debounce wait.
+                                        self.tone_last_edit = Some(Instant::now().checked_sub(TONE_DEBOUNCE).unwrap_or_else(Instant::now));
+                                    }
+                                    let db = *value;
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.label(RichText::new(format!("{db:+.1} dB")).size(12.0).color(ACCENT).monospace());
+                                    });
+                                });
                             }
                             ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                if tone_in_flight {
+                                    ui.spinner();
+                                    ui.label(RichText::new("Sending to headphone and reading back…").size(11.5).color(WARN));
+                                } else if self.tone_dirty {
+                                    ui.label(RichText::new("Release the slider (or pause) to apply.").size(11.5).color(MUTED));
+                                } else {
+                                    ui.label(RichText::new("Live: release the slider and the change is applied and confirmed.").size(11.5).color(MUTED));
+                                }
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.add_enabled(busy == 0 && !tone_in_flight, egui::Button::new("Reset to flat")).clicked() {
+                                        self.bass_db = 0.0;
+                                        self.treble_db = 0.0;
+                                        self.tone_dirty = false;
+                                        self.tone_dragging = false;
+                                        self.tone_last_edit = None;
+                                        self.tone_assumed = Some((0.0, 0.0));
+                                        self.shared.lock().unwrap().tone_in_flight = true;
+                                        let _ = self.tx.send(UiCmd::SetTone { bass: None, treble: None, flat: true });
+                                    }
+                                });
+                            });
+                            if !eq_preset.is_empty() {
+                                ui.add_space(4.0);
+                                ui.label(RichText::new(format!("Confirmed by headphone: {eq_preset}")).size(11.5).color(MUTED));
+                            }
+                            ui.label(RichText::new(format!("Applied once per slider release, never mid-drag. {} uses 2-band bass/treble; 5-band EQ commands are never sent to it.", if device_name.is_empty() { "This headphone" } else { device_name.as_str() })).size(10.5).color(MUTED));
+                        });
+                    }
+
+                    // Wear detection.
+                    let mut wear_tip = "Pick a sensitivity level above to see what it does.";
+                    card(ui, Some(("WEAR DETECTION & AUTO-PAUSE", ACCENT)), |ui| {
+                        ui.label(RichText::new("Pauses your music when you take the headphones off and resumes it when you put them back on. The headphone handles this itself, so the app never fakes media keys or double-pauses.").size(12.0).color(MUTED));
+                        ui.add_space(10.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("Wear detection").strong().size(13.5).color(TEXT));
+                            if let Some(v) = segmented(ui, busy == 0, &[("On", "on", ear_detection), ("Off", "off", !ear_detection)]) {
+                                self.send("wear-sensor", &[v.as_str()]);
+                            }
+                            ui.add_space(6.0);
                             if ear_detection {
-                                ui.label(RichText::new("Pauses when you take them off · resumes when you put them on").size(12.0).color(ACCENT));
+                                ui.label(RichText::new("Pauses when off · resumes when on").size(12.0).color(ACCENT));
                             } else {
                                 ui.label(RichText::new("Off — music keeps playing when you take them off").size(12.0).color(WARN));
                             }
                         });
                         ui.add_space(10.0);
-                        ui.label(RichText::new("How quickly it reacts").strong());
-                        ui.add_space(2.0);
-                        ui.horizontal(|ui| {
-                            for (val, name, tip) in [
-                                (1i64, "Low", "Needs a clear fit — fewest accidental pauses or resumes. Good for thick hair or glasses."),
-                                (2, "Normal", "Balanced — the right choice for most people."),
-                                (3, "High", "Very responsive — notices the lightest touch, so it resumes the moment you put them on."),
-                            ] {
-                                let selected = wear_sens == val;
-                                let text = if selected { RichText::new(name).strong().color(Color32::from_rgb(8, 24, 22)) } else { RichText::new(name) };
-                                let btn = egui::Button::new(text).fill(if selected { ACCENT } else { Color32::from_rgb(40, 45, 52) }).min_size(egui::vec2(78.0, 30.0));
-                                if ui.add_enabled(busy == 0, btn).clicked() && !selected {
-                                    self.send("wear-sensor", &[name.to_lowercase().as_str()]);
-                                }
-                                if selected {
-                                    wear_tip = tip;
-                                }
-                            }
-                        });
+                        ui.label(RichText::new("How quickly it reacts").strong().size(13.5).color(TEXT));
                         ui.add_space(4.0);
-                        if wear_sens == 0 {
-                            wear_tip = "Change the level once to read the current sensitivity from the headphones.";
+                        if let Some(v) = chips(
+                            ui,
+                            busy == 0,
+                            &[
+                                ("Low", "low", wear_sens == 1),
+                                ("Normal", "normal", wear_sens == 2),
+                                ("High", "high", wear_sens == 3),
+                            ],
+                        ) {
+                            self.send("wear-sensor", &[v.as_str()]);
                         }
-                        ui.label(RichText::new(if ear_detection { wear_tip.to_string() } else { format!("{wear_tip} (Takes effect when wear detection is on.)") }).size(12.0).color(MUTED));
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(format!("Headphones confirm: wear detection {} · {} sensitivity", if ear_detection { "on" } else { "off" }, sensitivity_label(wear_sens))).size(11.0).color(MUTED));
-                    });
-
-                    // Standby + button
-                    card(ui, "STANDBY TIMER & ACTION BUTTON", |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label("Standby:");
-                            for (mins, label) in [(0i64, "Never"), (15, "15 min"), (30, "30 min"), (60, "1 h"), (120, "2 h")] {
-                                let selected = standby == mins;
-                                let text = if selected { RichText::new(label).strong().color(Color32::from_rgb(8, 22, 22)) } else { RichText::new(label) };
-                                let arg = if mins == 0 { "never".to_string() } else { format!("{mins}m") };
-                                if ui.add_enabled(busy == 0, egui::Button::new(text).fill(if selected { ACCENT } else { Color32::from_rgb(40, 45, 52) })).clicked() && !selected {
-                                    self.send("standby", &[arg.as_str()]);
-                                }
-                            }
-                        });
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            ui.label("Action button:");
-                            for (value, label) in [("anc", "ANC / Listening mode"), ("voice", "Voice assistant")] {
-                                let selected = action_button == value;
-                                let text = if selected { RichText::new(label).strong().color(Color32::from_rgb(8, 24, 22)) } else { RichText::new(label) };
-                                if ui.add_enabled(busy == 0, egui::Button::new(text).fill(if selected { ACCENT } else { Color32::from_rgb(40, 45, 52) })).clicked() && !selected {
-                                    self.send("button", &[value]);
-                                }
-                            }
-                        });
-                    });
-
-                    // Multipoint
-                    card(ui, "MULTIPOINT", |ui| {
-                        if wired {
-                            ui.label(RichText::new("Hidden while a wired audio path is active (USB-C / analog).").color(WARN));
-                            ui.label(RichText::new("Bluetooth multipoint is a wireless feature of the headphone; switch audio to Bluetooth to list, connect or disconnect a second device.").size(12.0).color(MUTED));
+                        if wear_sens == 1 {
+                            wear_tip = "Needs a clear fit — fewest accidental pauses. Good for thick hair or glasses.";
+                        } else if wear_sens == 2 {
+                            wear_tip = "Balanced — the right choice for most people.";
+                        } else if wear_sens == 3 {
+                            wear_tip = "Very responsive — notices the lightest touch.";
                         } else {
-                            ui.label(RichText::new("Manage devices paired to the headphone’s multipoint slots.").size(12.0).color(MUTED));
-                            ui.add_space(6.0);
-                            if ui.add_enabled(busy == 0, egui::Button::new("List paired devices")).clicked() {
-                                self.send("multipoint", &["list"]);
-                            }
+                            wear_tip = "Change the level once to read the current sensitivity.";
                         }
+                        ui.add_space(2.0);
+                        ui.label(RichText::new(if ear_detection { wear_tip.to_string() } else { format!("{wear_tip} (Takes effect when wear detection is on.)") }).size(11.5).color(MUTED));
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(format!("Headphones confirm: wear detection {} · {} sensitivity", if ear_detection { "on" } else { "off" }, sensitivity_label(wear_sens))).size(10.5).color(MUTED));
                     });
 
-                    // Rename
-                    card(ui, "NAME", |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label("Local alias in this app:");
-                            if ui.add_enabled(busy == 0, egui::Button::new("Use model name")).clicked() {
-                                self.send("rename", &[if device_name.is_empty() { "Bowers & Wilkins headphone" } else { device_name.as_str() }]);
+                    // Lower row in two columns.
+                    ui.columns(2, |cols| {
+                        card(&mut cols[0], Some(("STANDBY & BUTTON", VIOLET)), |ui| {
+                            ui.label(RichText::new("Standby timer").size(12.5).color(MUTED));
+                            ui.add_space(2.0);
+                            if let Some(v) = chips(
+                                ui,
+                                busy == 0,
+                                &[
+                                    ("Never", "never", standby == 0),
+                                    ("15 min", "15m", standby == 15),
+                                    ("30 min", "30m", standby == 30),
+                                    ("1 h", "1h", standby == 60),
+                                    ("2 h", "2h", standby == 120),
+                                ],
+                            ) {
+                                self.send("standby", &[v.as_str()]);
+                            }
+                            ui.add_space(10.0);
+                            ui.label(RichText::new("Action button").size(12.5).color(MUTED));
+                            ui.add_space(2.0);
+                            if let Some(v) = chips(
+                                ui,
+                                busy == 0,
+                                &[
+                                    ("ANC / modes", "anc", action_button == "anc"),
+                                    ("Voice assistant", "voice", action_button == "voice"),
+                                ],
+                            ) {
+                                self.send("button", &[v.as_str()]);
                             }
                         });
-                        ui.label(RichText::new("B&W firmware has no rename RPC; renaming only changes the alias shown here and in the CLI.").size(11.0).color(MUTED));
+
+                        card(&mut cols[1], Some(("MULTIPOINT & NAME", BLUE)), |ui| {
+                            if wired {
+                                ui.label(RichText::new("Multipoint is hidden while wired audio (USB-C / 3.5 mm) is active.").size(12.0).color(WARN));
+                            } else {
+                                ui.label(RichText::new("Devices paired to the headphone's multipoint slots.").size(12.0).color(MUTED));
+                                ui.add_space(4.0);
+                                if ui.add_enabled(busy == 0, egui::Button::new("List paired devices")).clicked() {
+                                    self.send("multipoint", &["list"]);
+                                }
+                            }
+                            ui.add_space(10.0);
+                            ui.label(RichText::new("Name").size(12.5).color(MUTED));
+                            ui.horizontal(|ui| {
+                                if ui.add_enabled(busy == 0, egui::Button::new("Use model name")).clicked() {
+                                    self.send("rename", &[if device_name.is_empty() { "Bowers & Wilkins headphone" } else { device_name.as_str() }]);
+                                }
+                                ui.label(RichText::new("alias only").size(11.0).color(MUTED));
+                            });
+                        });
                     });
                 } else {
-                    card(ui, "APPLE AIRPODS", |ui| {
+                    card(ui, Some(("APPLE AIRPODS", WARN)), |ui| {
                         ui.label(RichText::new("Audio-only session").strong().color(WARN));
                         ui.add_space(4.0);
-                        ui.label(RichText::new("AirPods audio (A2DP), audio-path detection and the app's auto-pause coordinator are available. Battery, listening modes and other controls need the Apple Accessory Protocol (L2CAP PSM 0x1001), which stock Windows does not expose to user-mode programs. See docs/WINDOWS_PORT.md for the optional driver route.").size(13.0).color(MUTED));
+                        ui.label(RichText::new("AirPods audio (A2DP), audio-path detection and the app's auto-pause coordinator are available. Battery, listening modes and other controls need the Apple Accessory Protocol (L2CAP PSM 0x1001), which stock Windows does not expose to user-mode programs. See docs/WINDOWS_PORT.md for the optional driver route.").size(12.5).color(MUTED));
                     });
                 }
 
@@ -983,12 +1212,87 @@ impl eframe::App for Gui {
     }
 }
 
+impl Gui {
+    fn devices_card(&mut self, ui: &mut egui::Ui, devices: &[Value], scanning: bool, busy: u32) {
+        if !self.show_devices {
+            return;
+        }
+        card(ui, Some(("DEVICES", BLUE)), |ui| {
+            if scanning || busy > 0 {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new("Scanning Bluetooth LE…").color(MUTED));
+                });
+            } else if devices.is_empty() {
+                ui.label(RichText::new("No devices seen yet. Press “Scan for devices” while the headphone is awake.").size(12.5).color(MUTED));
+            } else {
+                for d in devices {
+                    let raw_name = d["name"].as_str().unwrap_or("").to_string();
+                    let shown = if raw_name.to_ascii_lowercase().contains("bwhp") {
+                        "Bowers & Wilkins headphone".to_string()
+                    } else if raw_name.is_empty() {
+                        d["identifier"].as_str().unwrap_or("Unknown").to_string()
+                    } else {
+                        raw_name.clone()
+                    };
+                    let addr = d["address"].as_str().unwrap_or("").to_string();
+                    let is_connected = d["connected"].as_bool().unwrap_or(false);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(shown).strong().color(TEXT));
+                        if !addr.is_empty() {
+                            ui.label(RichText::new(addr).color(MUTED).size(11.5));
+                        }
+                        if is_connected {
+                            pill(ui, "connected", ACCENT);
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.add_enabled(busy == 0, egui::Button::new("Connect")).clicked() {
+                                let arg = if raw_name.is_empty() { "auto".to_string() } else { raw_name.clone() };
+                                self.send("connect", &[arg.as_str()]);
+                            }
+                        });
+                    });
+                }
+            }
+        });
+    }
+}
+
+/// A simple app icon: the accent ring on a dark rounded square.
+fn app_icon() -> egui::IconData {
+    const N: u32 = 64;
+    let mut rgba = vec![0u8; (N * N * 4) as usize];
+    let c = (N as f32 - 1.0) / 2.0;
+    for y in 0..N {
+        for x in 0..N {
+            let dx = x as f32 - c;
+            let dy = y as f32 - c;
+            let d = (dx * dx + dy * dy).sqrt();
+            let i = ((y * N + x) * 4) as usize;
+            let (r, g, b, a) = if d <= 26.0 {
+                // dark disc
+                (18u8, 22u8, 26u8, 255u8)
+            } else {
+                (0, 0, 0, 0)
+            };
+            let ring = if (15.0..=19.0).contains(&d) || d <= 5.0 { ACCENT } else { Color32::TRANSPARENT };
+            let (r, g, b, a) = if ring.a() > 0 { (ring.r(), ring.g(), ring.b(), 255) } else { (r, g, b, a) };
+            rgba[i] = r;
+            rgba[i + 1] = g;
+            rgba[i + 2] = b;
+            rgba[i + 3] = a;
+        }
+    }
+    egui::IconData { rgba, width: N, height: N }
+}
+
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Resonate for Windows")
-            .with_inner_size([760.0, 860.0])
-            .with_min_inner_size([560.0, 520.0]),
+            .with_icon(std::sync::Arc::new(app_icon()))
+            .with_inner_size([880.0, 820.0])
+            .with_min_inner_size([620.0, 540.0]),
         ..Default::default()
     };
     eframe::run_native(

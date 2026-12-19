@@ -6,6 +6,9 @@ Windows port of [Resonate](https://github.com/caughtquick/resonate) (MIT) — da
 
 New here? See [QUICKSTART.md](QUICKSTART.md) for the two-minute setup.
 
+![Welcome screen](docs/screenshots/gui-welcome.png)
+![Connected dashboard](docs/screenshots/gui-tone.png)
+
 B&W support is **model-aware**: the headphone model is resolved from an explicit selector, the
 advertised BLE name, or Windows audio/USB endpoint names, and the protocol class follows:
 

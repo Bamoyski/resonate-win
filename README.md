@@ -5,7 +5,8 @@ Windows GUI port of [Resonate](https://github.com/caughtquick/resonate) (MIT) fo
 and **Apple AirPods Pro 3**.
 
 One exe, no CLI and no background service: **`Resonate.exe`** is the whole app. Double-click it
-and the in-process device manager handles everything.
+and the in-process device manager handles everything. It also updates itself: it checks the latest
+GitHub release on start and offers a one-click **Download & install**.
 
 New here? See [QUICKSTART.md](QUICKSTART.md) for the two-minute setup.
 

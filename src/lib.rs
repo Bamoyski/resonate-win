@@ -14,3 +14,4 @@ pub mod protocols;
 pub mod settings;
 pub mod state;
 pub mod transport;
+pub mod update;

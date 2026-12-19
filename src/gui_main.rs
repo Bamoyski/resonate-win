@@ -17,6 +17,7 @@ use eframe::egui;
 use egui::{Align2, Color32, FontId, RichText, Stroke};
 use resonate_win::ipc::Request;
 use resonate_win::manager::DeviceManager;
+use resonate_win::update;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -66,6 +67,11 @@ struct Shared {
     tone_in_flight: bool,
     tone_hold_until: Option<Instant>,
     tone_failures: u32,
+    // Self-update: the latest release tag from GitHub, set when it is newer than us.
+    latest_tag: Option<String>,
+    update_available: Option<String>,
+    update_error: Option<String>,
+    updating: bool,
 }
 
 enum UiCmd {
@@ -73,6 +79,10 @@ enum UiCmd {
     Devices,
     /// Live tone update. Sends only the bands that changed.
     SetTone { bass: Option<f32>, treble: Option<f32>, flat: bool },
+    /// Check GitHub for a newer release.
+    CheckUpdate,
+    /// Download and install the newer release, then restart.
+    Update,
 }
 
 const TONE_DEBOUNCE: Duration = Duration::from_millis(350);
@@ -226,9 +236,57 @@ impl Gui {
                                     }
                                     ctx.request_repaint();
                                 }
+                                UiCmd::CheckUpdate => {
+                                    let demo = std::env::var_os("RESONATE_GUI_DEMO").is_some();
+                                    let result = if demo {
+                                        Ok(update::ReleaseInfo { tag: "v9.9.9".into(), exe_url: None, page_url: String::new() })
+                                    } else {
+                                        tokio::task::spawn_blocking(update::fetch_latest)
+                                            .await
+                                            .unwrap_or_else(|e| Err(e.to_string()))
+                                    };
+                                    let mut s = shared.lock().unwrap();
+                                    match result {
+                                        Ok(info) => {
+                                            s.update_error = None;
+                                            s.update_available = update::is_newer(&info.tag, update::current_version())
+                                                .then(|| info.tag.clone());
+                                            s.latest_tag = Some(info.tag);
+                                        }
+                                        Err(e) => s.update_error = Some(e),
+                                    }
+                                    drop(s);
+                                    ctx.request_repaint();
+                                }
+                                UiCmd::Update => {
+                                    shared.lock().unwrap().updating = true;
+                                    ctx.request_repaint();
+                                    let result = tokio::task::spawn_blocking(update::download_and_install)
+                                        .await
+                                        .unwrap_or_else(|e| Err(e.to_string()));
+                                    match result {
+                                        Ok(()) => {
+                                            // Relaunch the freshly installed exe and quit this one.
+                                            if let Ok(exe) = std::env::current_exe() {
+                                                let _ = std::process::Command::new(exe).spawn();
+                                            }
+                                            std::process::exit(0);
+                                        }
+                                        Err(e) => {
+                                            let mut s = shared.lock().unwrap();
+                                            s.updating = false;
+                                            s.update_error = Some(e);
+                                            drop(s);
+                                            ctx.request_repaint();
+                                        }
+                                    }
+                                }
                             }
                         });
                     };
+
+                    // Check for a newer release once at startup.
+                    spawn_cmd(UiCmd::CheckUpdate, worker_shared.clone(), ctx.clone());
 
                     let mut tick = tokio::time::interval(Duration::from_millis(700));
                     let mut next_auto_connect = tokio::time::Instant::now();
@@ -665,7 +723,7 @@ impl eframe::App for Gui {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(250));
 
-        let (status, busy, last_message, last_message_at, last_ok, devices, scanning, tone_in_flight, tone_hold_until, tone_failures, auto_connect_error) = {
+        let (status, busy, last_message, last_message_at, last_ok, devices, scanning, tone_in_flight, tone_hold_until, tone_failures, auto_connect_error, update_available, updating, update_error, latest_tag) = {
             let s = self.shared.lock().unwrap();
             (
                 s.status.clone(),
@@ -679,6 +737,10 @@ impl eframe::App for Gui {
                 s.tone_hold_until,
                 s.tone_failures,
                 s.auto_connect_error.clone(),
+                s.update_available.clone(),
+                s.updating,
+                s.update_error.clone(),
+                s.latest_tag.clone(),
             )
         };
         // Messages are transient: one line, truncated, and they expire so nothing
@@ -796,7 +858,9 @@ impl eframe::App for Gui {
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.add_space(4.0);
-                    sidebar_status(ui, &status, connected, busy, tone_in_flight, &audio_path);
+                    if sidebar_status(ui, &status, connected, busy, tone_in_flight, &audio_path, latest_tag.as_deref(), update_error.as_deref()) {
+                        let _ = self.tx.send(UiCmd::CheckUpdate);
+                    }
                 });
             });
 
@@ -826,6 +890,39 @@ impl eframe::App for Gui {
         egui::CentralPanel::default().show(ctx, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.add_space(6.0);
+
+                // Update banner: shown on every page when GitHub has a newer release.
+                if let Some(tag) = &update_available {
+                    egui::Frame::new()
+                        .fill(ACCENT.gamma_multiply(0.10))
+                        .stroke(Stroke::new(1.0_f32, ACCENT.gamma_multiply(0.35)))
+                        .corner_radius(8.0_f32)
+                        .inner_margin(egui::Margin::symmetric(14, 8))
+                        .outer_margin(egui::Margin::symmetric(0, 4))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(format!("Update available · {tag}")).size(13.0).color(TEXT));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if updating {
+                                        ui.spinner();
+                                        ui.label(RichText::new("Installing…").size(12.0).color(MUTED));
+                                    } else {
+                                        let btn = egui::Button::new(RichText::new("Download & install").color(ON_ACCENT))
+                                            .fill(ACCENT)
+                                            .corner_radius(5.0_f32);
+                                        if ui.add(btn).clicked() {
+                                            let _ = self.tx.send(UiCmd::Update);
+                                        }
+                                    }
+                                });
+                            });
+                            if let Some(err) = &update_error {
+                                ui.label(RichText::new(err).size(11.0).color(BAD));
+                            }
+                        });
+                    ui.add_space(2.0);
+                }
 
                 match self.page {
                     Page::Home => {
@@ -863,13 +960,17 @@ impl eframe::App for Gui {
     }
 }
 
-fn sidebar_status(ui: &mut egui::Ui, status: &Value, connected: bool, busy: u32, tone_in_flight: bool, audio_path: &str) {
+#[allow(clippy::too_many_arguments)]
+fn sidebar_status(ui: &mut egui::Ui, status: &Value, connected: bool, busy: u32, tone_in_flight: bool, audio_path: &str, latest: Option<&str>, update_error: Option<&str>) -> bool {
+    let mut check = false;
     egui::Frame::new()
         .fill(CARD)
         .corner_radius(8.0_f32)
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            // The sidebar uses a bottom-up layout; force normal top-down order inside the card.
+            ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
             ui.horizontal(|ui| {
                 if busy > 0 || tone_in_flight {
                     ui.spinner();
@@ -898,7 +999,28 @@ fn sidebar_status(ui: &mut egui::Ui, status: &Value, connected: bool, busy: u32,
             } else {
                 ui.label(RichText::new("Bluetooth LE control").size(11.0).color(MUTED));
             }
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("v{}", update::current_version())).size(10.5).color(MUTED));
+                if let Some(tag) = latest {
+                    ui.label(RichText::new(format!("· latest {tag}")).size(10.5).color(MUTED));
+                }
+            });
+            ui.add_space(2.0);
+            let btn = egui::Button::new(RichText::new("Check for updates").size(10.5))
+                .fill(Color32::TRANSPARENT)
+                .min_size(egui::vec2(ui.available_width(), 0.0));
+            if ui.add(btn).clicked() {
+                check = true;
+            }
+            if let Some(err) = update_error {
+                ui.label(RichText::new(one_line(err)).size(10.0).color(BAD));
+            }
+            });
         });
+    check
 }
 
 fn battery_bar(ui: &mut egui::Ui, percent: i64, charging: bool) {
@@ -1537,6 +1659,7 @@ fn show_fatal(text: &str) {
 }
 
 fn main() {
+    update::cleanup_old();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Resonate for Windows")

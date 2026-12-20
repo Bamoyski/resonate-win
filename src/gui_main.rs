@@ -120,6 +120,7 @@ struct Gui {
     // Transient toast for unsolicited headphone events (e.g. a button press).
     event_seen: u64,
     toast: Option<(String, Instant)>,
+    toast_expired: bool,
 }
 
 impl Gui {
@@ -155,7 +156,9 @@ impl Gui {
                         let tick_mgr = manager.clone();
                         tokio::spawn(async move {
                             loop {
-                                tokio::time::sleep(Duration::from_millis(1500)).await;
+                                // Short interval: this also drains headphone event
+                                // notifications, which drive the on-screen toasts.
+                                tokio::time::sleep(Duration::from_millis(400)).await;
                                 tick_mgr.tick().await;
                             }
                         });
@@ -293,7 +296,7 @@ impl Gui {
                     // Check for a newer release once at startup.
                     spawn_cmd(UiCmd::CheckUpdate, worker_shared.clone(), ctx.clone());
 
-                    let mut tick = tokio::time::interval(Duration::from_millis(700));
+                    let mut tick = tokio::time::interval(Duration::from_millis(250));
                     let mut next_auto_connect = tokio::time::Instant::now();
 
                     loop {
@@ -366,6 +369,7 @@ impl Gui {
             show_help: false,
             event_seen: 0,
             toast: None,
+            toast_expired: false,
         }
     }
 
@@ -986,37 +990,48 @@ impl eframe::App for Gui {
         });
 
         // ------------------------------------------------------------ toast
-        // Floats above everything for a few seconds when the headphone reports
-        // an unsolicited change (noise-control button, wear sensor...).
-        let mut clear = false;
+        // A tiny always-on-top, click-through overlay window, so the notification
+        // is visible in whatever app the user is in (driven by unsolicited
+        // headphone events: noise-control button, wear sensor...).
         if let Some((text, until)) = &self.toast {
             let now = Instant::now();
             if now < *until {
                 let remaining = until.duration_since(now).as_secs_f32();
                 let alpha = (remaining / 0.4).min(1.0);
-                egui::Area::new(egui::Id::new("resonate-toast"))
-                    .anchor(Align2::RIGHT_BOTTOM, egui::vec2(-18.0, -54.0))
-                    .order(egui::Order::Foreground)
-                    .interactable(false)
-                    .show(ctx, |ui| {
-                        egui::Frame::new()
-                            .fill(CARD.gamma_multiply(alpha))
-                            .stroke(Stroke::new(1.0_f32, ACCENT.gamma_multiply(0.6 * alpha)))
-                            .corner_radius(10.0_f32)
-                            .inner_margin(egui::Margin::symmetric(14, 10))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
+                let text = text.clone();
+                let base = ctx
+                    .input(|i| i.viewport().outer_rect)
+                    .unwrap_or_else(|| egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(980.0, 760.0)));
+                let viewport = egui::ViewportBuilder::default()
+                    .with_decorations(false)
+                    .with_always_on_top()
+                    .with_taskbar(false)
+                    .with_active(false)
+                    .with_mouse_passthrough(true)
+                    .with_inner_size([330.0, 64.0])
+                    .with_position([base.right() - 350.0, base.bottom() - 130.0]);
+                ctx.show_viewport_deferred(
+                    egui::ViewportId::from_hash_of("resonate-toast"),
+                    viewport,
+                    move |ctx, _class| {
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::new().fill(CARD).inner_margin(egui::Margin::symmetric(14, 0)))
+                            .show(ctx, |ui| {
+                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                     dot(ui, ACCENT.gamma_multiply(alpha), 5.0);
-                                    ui.label(RichText::new(text).size(13.0).color(TEXT.gamma_multiply(alpha)));
+                                    ui.label(RichText::new(&text).size(13.5).color(TEXT.gamma_multiply(alpha)));
                                 });
                             });
-                    });
+                    },
+                );
+                self.toast_expired = false;
             } else {
-                clear = true;
+                self.toast_expired = true;
             }
         }
-        if clear {
+        if self.toast_expired {
             self.toast = None;
+            self.toast_expired = false;
         }
     }
 }

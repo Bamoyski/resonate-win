@@ -26,6 +26,17 @@ Unknown `LE_BWHP` devices fall back to the Px7 S2e-safe `original_px8` rules. On
 been verified on real hardware so far; the other models use the same documented B&W RPC protocol
 but are untested here.
 
+## License
+
+MIT — see [LICENSE](LICENSE). The upstream copyright (Resonate, and the HeadBridge notice it
+derives from) is preserved, with the Windows port modifications added.
+
+`Resonate.exe` statically links many crates; every license text is reproduced in
+[THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md) (generated with
+`tools/gen_third_party_licenses.ps1`, which also fails the build script if a non-permissive
+license ever sneaks into the Windows dependency tree). The Segoe UI font is read from the
+running Windows installation at runtime and is not redistributed.
+
 ## Security & VirusTotal
 
 `Resonate.exe` is **unsigned**, so heuristic engines may flag it.

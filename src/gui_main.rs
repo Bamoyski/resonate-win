@@ -1008,17 +1008,14 @@ impl eframe::App for Gui {
                 let remaining = until.duration_since(now).as_secs_f32();
                 let alpha = (remaining / 0.4).min(1.0);
                 let text = text.clone();
-                let base = ctx
-                    .input(|i| i.viewport().outer_rect)
-                    .unwrap_or_else(|| egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(980.0, 760.0)));
                 let monitor = ctx
                     .input(|i| i.viewport().monitor_size)
                     .unwrap_or(egui::vec2(1920.0, 1080.0));
-                // A minimized window reports huge negative coordinates, so always
-                // clamp the toast onto the monitor instead of trusting the rect.
+                // Notifications belong in the corner of the monitor, independent of
+                // where (or whether) the main window is shown.
                 let pos = egui::pos2(
-                    (base.right() - 350.0).clamp(0.0, (monitor.x - 340.0).max(0.0)),
-                    (base.bottom() - 130.0).clamp(0.0, (monitor.y - 100.0).max(0.0)),
+                    (monitor.x - 352.0).max(0.0),
+                    (monitor.y - 152.0).max(0.0),
                 );
                 let viewport = egui::ViewportBuilder::default()
                     .with_decorations(false)
@@ -1026,18 +1023,34 @@ impl eframe::App for Gui {
                     .with_taskbar(false)
                     .with_active(false)
                     .with_mouse_passthrough(true)
-                    .with_inner_size([330.0, 64.0])
+                    .with_inner_size([330.0, 76.0])
                     .with_position(pos);
                 ctx.show_viewport_deferred(
                     egui::ViewportId::from_hash_of("resonate-toast"),
                     viewport,
                     move |ctx, _class| {
                         egui::CentralPanel::default()
-                            .frame(egui::Frame::new().fill(CARD).inner_margin(egui::Margin::symmetric(14, 0)))
+                            .frame(egui::Frame::new().fill(CARD).inner_margin(egui::Margin::ZERO))
                             .show(ctx, |ui| {
-                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                let rect = ui.max_rect();
+                                let bar = egui::Rect::from_min_size(rect.min, egui::vec2(4.0, rect.height()));
+                                ui.painter().rect_filled(bar, 0.0, ACCENT.gamma_multiply(alpha));
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    ui.add_space(12.0);
                                     dot(ui, ACCENT.gamma_multiply(alpha), 5.0);
-                                    ui.label(RichText::new(&text).size(13.5).color(TEXT.gamma_multiply(alpha)));
+                                    ui.add_space(2.0);
+                                    ui.vertical(|ui| {
+                                        let (title, value) = text
+                                            .split_once(": ")
+                                            .unwrap_or(("Headphone", text.as_str()));
+                                        ui.label(RichText::new(title).size(11.0).color(MUTED.gamma_multiply(alpha)));
+                                        ui.label(RichText::new(value).size(16.0).strong().color(TEXT.gamma_multiply(alpha)));
+                                    });
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.add_space(4.0);
+                                        ui.label(RichText::new("Resonate").size(10.5).color(MUTED.gamma_multiply(alpha)));
+                                    });
                                 });
                             });
                     },

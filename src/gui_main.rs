@@ -117,6 +117,9 @@ struct Gui {
     eq5_hold_until: Option<Instant>,
     show_devices: bool,
     show_help: bool,
+    // Transient toast for unsolicited headphone events (e.g. a button press).
+    event_seen: u64,
+    toast: Option<(String, Instant)>,
 }
 
 impl Gui {
@@ -361,6 +364,8 @@ impl Gui {
             eq5_hold_until: None,
             show_devices: false,
             show_help: false,
+            event_seen: 0,
+            toast: None,
         }
     }
 
@@ -485,6 +490,11 @@ fn section(ui: &mut egui::Ui, title: &str, subtitle: Option<&str>) {
         ui.label(RichText::new(s).size(12.0).color(MUTED));
     }
     ui.add_space(6.0);
+}
+
+fn dot(ui: &mut egui::Ui, color: Color32, radius: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(radius * 2.0 + 2.0, radius * 2.0 + 2.0), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), radius, color);
 }
 
 fn logo(ui: &mut egui::Ui, size: f32) {
@@ -678,6 +688,8 @@ fn demo_status() -> Option<Value> {
         "bwEqBands": [10, -20, 30, -10, 0],
         "bwEqMode": if five { "5band" } else { "tone" },
         "equalizerPreset": if five { "5-band EQ: [1, -2, 3, -1, 0]" } else { "Bass +4.0 dB / Treble +2.5 dB" },
+        "eventText": "Listening mode: Transparency",
+        "eventSeq": 1,
     }))
 }
 
@@ -776,6 +788,18 @@ impl eframe::App for Gui {
         let action_button = status["actionButton"].as_str().unwrap_or("anc").to_string();
         let audio_detail = status["audioDetail"].as_str().unwrap_or("").to_string();
         let eq_preset = status["equalizerPreset"].as_str().unwrap_or("").to_string();
+
+        // Unsolicited headphone events (button presses) arrive as a bumped sequence.
+        let event_seq = status["eventSeq"].as_u64().unwrap_or(0);
+        if event_seq != self.event_seen {
+            self.event_seen = event_seq;
+            let text = status["eventText"].as_str().unwrap_or("").to_string();
+            if !text.is_empty() {
+                // Longer in demo mode so a screenshot can catch it.
+                let secs = if std::env::var_os("RESONATE_GUI_DEMO").is_some() { 8 } else { 3 };
+                self.toast = Some((text, Instant::now() + Duration::from_secs(secs)));
+            }
+        }
 
         let now = Instant::now();
         let tone_hold_active = tone_in_flight || tone_hold_until.map(|t| now < t).unwrap_or(false);
@@ -960,6 +984,40 @@ impl eframe::App for Gui {
                 ui.add_space(10.0);
             });
         });
+
+        // ------------------------------------------------------------ toast
+        // Floats above everything for a few seconds when the headphone reports
+        // an unsolicited change (noise-control button, wear sensor...).
+        let mut clear = false;
+        if let Some((text, until)) = &self.toast {
+            let now = Instant::now();
+            if now < *until {
+                let remaining = until.duration_since(now).as_secs_f32();
+                let alpha = (remaining / 0.4).min(1.0);
+                egui::Area::new(egui::Id::new("resonate-toast"))
+                    .anchor(Align2::RIGHT_BOTTOM, egui::vec2(-18.0, -54.0))
+                    .order(egui::Order::Foreground)
+                    .interactable(false)
+                    .show(ctx, |ui| {
+                        egui::Frame::new()
+                            .fill(CARD.gamma_multiply(alpha))
+                            .stroke(Stroke::new(1.0_f32, ACCENT.gamma_multiply(0.6 * alpha)))
+                            .corner_radius(10.0_f32)
+                            .inner_margin(egui::Margin::symmetric(14, 10))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    dot(ui, ACCENT.gamma_multiply(alpha), 5.0);
+                                    ui.label(RichText::new(text).size(13.0).color(TEXT.gamma_multiply(alpha)));
+                                });
+                            });
+                    });
+            } else {
+                clear = true;
+            }
+        }
+        if clear {
+            self.toast = None;
+        }
     }
 }
 

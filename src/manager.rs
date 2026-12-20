@@ -510,8 +510,34 @@ impl DeviceManager {
                 loop {
                     match rx.try_recv() {
                         Ok(msg) => {
+                            let before = {
+                                let s = self.state.read().await;
+                                (s.noise_mode.clone(), s.ear_detection)
+                            };
                             if self.apply_bw_message(&msg).await {
                                 changed = true;
+                            }
+                            let after = {
+                                let s = self.state.read().await;
+                                (s.noise_mode.clone(), s.ear_detection)
+                            };
+                            if before != after {
+                                // Unsolicited change (e.g. the headphone's noise button):
+                                // surface it as a transient toast in the GUI.
+                                let text = if before.0 != after.0 {
+                                    let label = match after.0.as_str() {
+                                        "anc" | "noise_cancellation" => "Noise cancellation",
+                                        "transparency" | "ambient" => "Transparency",
+                                        "off" => "Off",
+                                        other => other,
+                                    };
+                                    format!("Listening mode: {label}")
+                                } else {
+                                    format!("Wear detection: {}", if after.1 { "on" } else { "off" })
+                                };
+                                let mut s = self.state.write().await;
+                                s.event_text = text;
+                                s.event_seq = s.event_seq.wrapping_add(1);
                             }
                         }
                         Err(broadcast::error::TryRecvError::Lagged(_)) => continue,

@@ -43,6 +43,10 @@ pub struct ResonateState {
     pub audio_path: String,
     /// Extra human detail for the audio path (endpoint name, mix format, or note).
     pub audio_detail: String,
+    /// One-line description of the last unsolicited headphone event (e.g. a button press).
+    pub event_text: String,
+    /// Monotonic counter bumped with every `event_text`, so a poller never misses one.
+    pub event_seq: u64,
 }
 
 impl ResonateState {
@@ -86,6 +90,8 @@ impl ResonateState {
             "bwTreble": s.bw_treble,
             "bwEqBands": s.bw_eq_bands,
             "bwClass": s.bw_class,
+            "eventText": s.event_text,
+            "eventSeq": s.event_seq,
         }))
         .unwrap_or_else(|_| "{}".to_string())
     }

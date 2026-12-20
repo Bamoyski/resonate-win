@@ -151,15 +151,24 @@ impl Gui {
                     worker_shared.lock().unwrap().daemon_ready = true;
                     ctx.request_repaint();
 
-                    // Background tick loop: telemetry, notification drain, audio path refresh.
+                    // Background tick loop: telemetry, audio path, link state.
                     {
                         let tick_mgr = manager.clone();
                         tokio::spawn(async move {
                             loop {
-                                // Short interval: this also drains headphone event
-                                // notifications, which drive the on-screen toasts.
-                                tokio::time::sleep(Duration::from_millis(400)).await;
+                                tokio::time::sleep(Duration::from_millis(1000)).await;
                                 tick_mgr.tick().await;
+                            }
+                        });
+                    }
+                    // Fast event drain for button presses / wear notifications:
+                    // independent of the telemetry tick so it stays snappy.
+                    {
+                        let drain_mgr = manager.clone();
+                        tokio::spawn(async move {
+                            loop {
+                                tokio::time::sleep(Duration::from_millis(150)).await;
+                                drain_mgr.drain_events().await;
                             }
                         });
                     }

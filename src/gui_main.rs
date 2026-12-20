@@ -1162,7 +1162,7 @@ fn sidebar_status(ui: &mut egui::Ui, status: &Value, connected: bool, busy: u32,
                 }
             });
             if let Some(n) = downloads {
-                ui.label(RichText::new(format!("{n} downloads")).size(10.5).color(MUTED));
+                ui.label(RichText::new(format!("{n} total downloads")).size(10.5).color(MUTED));
             }
             ui.add_space(2.0);
             let btn = egui::Button::new(RichText::new("Check for updates").size(10.5))

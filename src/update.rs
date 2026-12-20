@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-pub const RELEASES_API: &str = "https://api.github.com/repos/Bamoyski/resonate-win/releases/latest";
+pub const RELEASES_API: &str = "https://api.github.com/repos/Bamoyski/resonate-win/releases?per_page=100";
 const USER_AGENT: &str = "resonate-win-updater";
 
 #[derive(Debug, Clone)]
@@ -47,7 +47,8 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
     }
 }
 
-/// Fetches the latest release metadata from GitHub.
+/// Fetches the latest release metadata from GitHub, plus the total download
+/// count of the `Resonate.exe` asset across every release.
 pub fn fetch_latest() -> Result<ReleaseInfo, String> {
     let text = ureq::get(RELEASES_API)
         .set("User-Agent", USER_AGENT)
@@ -55,25 +56,36 @@ pub fn fetch_latest() -> Result<ReleaseInfo, String> {
         .map_err(|e| format!("GitHub release check failed: {e}"))?
         .into_string()
         .map_err(|e| format!("GitHub release check failed: {e}"))?;
-    let value: Value = serde_json::from_str(&text).map_err(|e| format!("invalid release JSON: {e}"))?;
-    let tag = value["tag_name"].as_str().unwrap_or_default().to_string();
+    let releases: Vec<Value> = serde_json::from_str(&text).map_err(|e| format!("invalid release JSON: {e}"))?;
+    let exe_asset = |release: &Value| {
+        release["assets"]
+            .as_array()
+            .and_then(|assets| assets.iter().find(|a| a["name"].as_str() == Some("Resonate.exe")))
+            .cloned()
+    };
+    let latest = releases
+        .iter()
+        .find(|r| r["draft"].as_bool() != Some(true) && r["prerelease"].as_bool() != Some(true))
+        .ok_or_else(|| "no published release found".to_string())?;
+    let tag = latest["tag_name"].as_str().unwrap_or_default().to_string();
     if tag.is_empty() {
         return Err("latest release has no tag".to_string());
     }
-    let exe_asset = value["assets"].as_array().and_then(|assets| {
-        assets
-            .iter()
-            .find(|a| a["name"].as_str() == Some("Resonate.exe"))
-    });
-    let exe_url = exe_asset
-        .and_then(|a| a["browser_download_url"].as_str())
-        .map(str::to_string);
-    let downloads = exe_asset.and_then(|a| a["download_count"].as_u64());
+    let exe_url = exe_asset(latest)
+        .and_then(|a| a["browser_download_url"].as_str().map(str::to_string));
+    // GitHub counts every asset download (including in-app updates), so this is a
+    // download total, not a user count - but summing all releases is the closest
+    // honest number available without telemetry.
+    let downloads: u64 = releases
+        .iter()
+        .filter_map(&exe_asset)
+        .filter_map(|a| a["download_count"].as_u64())
+        .sum();
     Ok(ReleaseInfo {
         tag,
         exe_url,
-        page_url: value["html_url"].as_str().unwrap_or_default().to_string(),
-        downloads,
+        page_url: latest["html_url"].as_str().unwrap_or_default().to_string(),
+        downloads: Some(downloads),
     })
 }
 

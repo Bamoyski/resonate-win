@@ -168,7 +168,10 @@ pub async fn connected_devices() -> Vec<BwDeviceInfo> {
 /// Scans BLE advertisers for a window and returns Bowers & Wilkins devices (plus any
 /// connected ones). Useful for `resonate devices` and for discovery when the headphone
 /// is not yet connected to Windows.
-pub async fn scan_devices(timeout: Duration) -> Result<Vec<BwDeviceInfo>, BwTransportError> {
+///
+/// With `stop_on_bw_match` the scan returns as soon as a B&W advertiser is seen: the
+/// connect path does not need to wait out the whole window once the headphone is there.
+pub async fn scan_devices(timeout: Duration, stop_on_bw_match: bool) -> Result<Vec<BwDeviceInfo>, BwTransportError> {
     let adapter = default_adapter().await?;
     let mut found: HashMap<String, BwDeviceInfo> = HashMap::new();
 
@@ -176,6 +179,9 @@ pub async fn scan_devices(timeout: Duration) -> Result<Vec<BwDeviceInfo>, BwTran
         for d in devices {
             let info = summarize(&d, None, None).await;
             found.insert(info.identifier.clone(), info);
+        }
+        if stop_on_bw_match && found.values().any(|d| is_likely_bw(&d.name)) {
+            return Ok(found.into_values().collect());
         }
     }
 
@@ -190,7 +196,11 @@ pub async fn scan_devices(timeout: Duration) -> Result<Vec<BwDeviceInfo>, BwTran
                 Ok(Some(adv)) => {
                     let adv_name = adv.adv_data.local_name.clone();
                     let info = summarize(&adv.device, adv.rssi, adv_name.as_deref()).await;
+                    let matched = stop_on_bw_match && is_likely_bw(&info.name);
                     found.insert(info.identifier.clone(), info);
+                    if matched {
+                        break;
+                    }
                 }
                 _ => break,
             }

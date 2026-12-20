@@ -744,7 +744,7 @@ impl DeviceManager {
             eprintln!("[connect] selector={:?} explicit={:?}; looking for devices…", selector, explicit_target);
         }
         let mut candidates: Vec<BwDeviceInfo> = Vec::new();
-        if let Ok(scanned) = bw_gatt::scan_devices(Duration::from_millis(3500)).await {
+        if let Ok(scanned) = bw_gatt::scan_devices(Duration::from_millis(3500), true).await {
             candidates = scanned;
         }
         if self.verbose() {
@@ -1389,7 +1389,7 @@ impl DeviceManager {
                 if self.verbose() {
                     eprintln!("[devices] connected={}; scanning…", list.len());
                 }
-                if let Ok(scanned) = bw_gatt::scan_devices(Duration::from_millis(2500)).await {
+                if let Ok(scanned) = bw_gatt::scan_devices(Duration::from_millis(2500), false).await {
                     if self.verbose() {
                         eprintln!("[devices] scan returned {}", scanned.len());
                     }

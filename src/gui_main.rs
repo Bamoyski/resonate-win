@@ -324,7 +324,7 @@ impl Gui {
                                         if !in_flight {
                                             // Back off harder when there is no radio at all: retrying cannot help.
                                             next_auto_connect = tokio::time::Instant::now()
-                                                + Duration::from_secs(if radio_down { 60 } else { 20 });
+                                                + Duration::from_secs(if radio_down { 60 } else { 8 });
                                             worker_shared.lock().unwrap().quiet_in_flight = true;
                                             spawn_cmd(UiCmd::Run { command: "connect".into(), args: Vec::new(), quiet: true }, worker_shared.clone(), ctx.clone());
                                         }

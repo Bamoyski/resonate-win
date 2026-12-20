@@ -28,10 +28,13 @@ but are untested here.
 
 ## Security & VirusTotal
 
-`Resonate.exe` is **unsigned**, so some anti-malware engines flag it heuristically.
+`Resonate.exe` is **unsigned**, so heuristic engines may flag it.
 
 - SHA-256 (v0.3.6 build): `2183547559b9f7819a595cc6f738a99972dadc347d5a73129c18d46cbb5f8e83`
 - VirusTotal report: [virustotal.com/gui/file/2183547559…5f8e83](https://www.virustotal.com/gui/file/2183547559b9f7819a595cc6f738a99972dadc347d5a73129c18d46cbb5f8e83)
+- Result at the time of writing: **1 of 69 vendors** flagged it — only Trapmine, with the label
+  `Suspicious.low.ml.score`. Microsoft, Kaspersky, BitDefender, ESET, Sophos, Trend Micro,
+  Symantec, SentinelOne and the other 61 engines reported it clean.
 
 **What "Trapmine" means on VirusTotal:** VirusTotal is an aggregator that runs one file
 through dozens of independent engines. *Trapmine* is one of those engines, from the security

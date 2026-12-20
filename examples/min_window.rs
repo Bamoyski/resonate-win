@@ -1,4 +1,4 @@
-//! Minimal eframe/wgpu window used to measure the renderer's memory floor.
+//! Minimal eframe window used to measure the renderer's memory floor.
 use eframe::egui;
 
 fn main() -> eframe::Result {

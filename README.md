@@ -26,6 +26,29 @@ Unknown `LE_BWHP` devices fall back to the Px7 S2e-safe `original_px8` rules. On
 been verified on real hardware so far; the other models use the same documented B&W RPC protocol
 but are untested here.
 
+## Security & VirusTotal
+
+`Resonate.exe` is **unsigned**, so some anti-malware engines flag it heuristically.
+
+- SHA-256 (v0.3.6 build): `2183547559b9f7819a595cc6f738a99972dadc347d5a73129c18d46cbb5f8e83`
+- VirusTotal report: [virustotal.com/gui/file/2183547559…5f8e83](https://www.virustotal.com/gui/file/2183547559b9f7819a595cc6f738a99972dadc347d5a73129c18d46cbb5f8e83)
+
+**What "Trapmine" means on VirusTotal:** VirusTotal is an aggregator that runs one file
+through dozens of independent engines. *Trapmine* is one of those engines, from the security
+company of the same name. It is a machine-learning / static-heuristic detector, not a signature
+of a specific malware family: it scores a file from its structure and code patterns. Unsigned,
+freshly compiled executables are a classic trigger for heuristic engines (a Rust binary packs a
+lot of runtime code into one file, which looks statistically unusual). A detection label from
+such an engine is a confidence score, not proof of a virus.
+
+How to judge a report like this:
+
+1. Look at **how many engines** flagged the file out of the total, not just the first line.
+2. Read the **detection names**: generic ML names (e.g. "ML.Attribute.HighConfidence") are
+   typical false positives; a specific family name repeated across reputable engines is not.
+3. **Verify the hash** matches the release you downloaded (above), and if you want certainty,
+   build from source with `cargo build --release`.
+
 ## Build
 
 ```powershell

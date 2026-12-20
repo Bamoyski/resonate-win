@@ -1011,6 +1011,15 @@ impl eframe::App for Gui {
                 let base = ctx
                     .input(|i| i.viewport().outer_rect)
                     .unwrap_or_else(|| egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(980.0, 760.0)));
+                let monitor = ctx
+                    .input(|i| i.viewport().monitor_size)
+                    .unwrap_or(egui::vec2(1920.0, 1080.0));
+                // A minimized window reports huge negative coordinates, so always
+                // clamp the toast onto the monitor instead of trusting the rect.
+                let pos = egui::pos2(
+                    (base.right() - 350.0).clamp(0.0, (monitor.x - 340.0).max(0.0)),
+                    (base.bottom() - 130.0).clamp(0.0, (monitor.y - 100.0).max(0.0)),
+                );
                 let viewport = egui::ViewportBuilder::default()
                     .with_decorations(false)
                     .with_always_on_top()
@@ -1018,7 +1027,7 @@ impl eframe::App for Gui {
                     .with_active(false)
                     .with_mouse_passthrough(true)
                     .with_inner_size([330.0, 64.0])
-                    .with_position([base.right() - 350.0, base.bottom() - 130.0]);
+                    .with_position(pos);
                 ctx.show_viewport_deferred(
                     egui::ViewportId::from_hash_of("resonate-toast"),
                     viewport,

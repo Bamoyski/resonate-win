@@ -10,3 +10,6 @@ dout.txt
 
 # Packaged binaries (published as GitHub release assets instead)
 /dist/
+
+# Generated from the dependency tree; attached to releases, not committed
+/THIRD-PARTY-LICENSES.md

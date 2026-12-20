@@ -69,6 +69,7 @@ struct Shared {
     tone_failures: u32,
     // Self-update: the latest release tag from GitHub, set when it is newer than us.
     latest_tag: Option<String>,
+    downloads: Option<u64>,
     update_available: Option<String>,
     update_error: Option<String>,
     updating: bool,
@@ -239,7 +240,7 @@ impl Gui {
                                 UiCmd::CheckUpdate => {
                                     let demo = std::env::var_os("RESONATE_GUI_DEMO").is_some();
                                     let result = if demo {
-                                        Ok(update::ReleaseInfo { tag: "v9.9.9".into(), exe_url: None, page_url: String::new() })
+                                        Ok(update::ReleaseInfo { tag: "v9.9.9".into(), exe_url: None, page_url: String::new(), downloads: Some(1234) })
                                     } else {
                                         tokio::task::spawn_blocking(update::fetch_latest)
                                             .await
@@ -251,6 +252,7 @@ impl Gui {
                                             s.update_error = None;
                                             s.update_available = update::is_newer(&info.tag, update::current_version())
                                                 .then(|| info.tag.clone());
+                                            s.downloads = info.downloads;
                                             s.latest_tag = Some(info.tag);
                                         }
                                         Err(e) => s.update_error = Some(e),
@@ -723,7 +725,7 @@ impl eframe::App for Gui {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(250));
 
-        let (status, busy, last_message, last_message_at, last_ok, devices, scanning, tone_in_flight, tone_hold_until, tone_failures, auto_connect_error, update_available, updating, update_error, latest_tag) = {
+        let (status, busy, last_message, last_message_at, last_ok, devices, scanning, tone_in_flight, tone_hold_until, tone_failures, auto_connect_error, update_available, updating, update_error, latest_tag, downloads) = {
             let s = self.shared.lock().unwrap();
             (
                 s.status.clone(),
@@ -741,6 +743,7 @@ impl eframe::App for Gui {
                 s.updating,
                 s.update_error.clone(),
                 s.latest_tag.clone(),
+                s.downloads,
             )
         };
         // Messages are transient: one line, truncated, and they expire so nothing
@@ -858,7 +861,7 @@ impl eframe::App for Gui {
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.add_space(4.0);
-                    if sidebar_status(ui, &status, connected, busy, tone_in_flight, &audio_path, latest_tag.as_deref(), update_error.as_deref()) {
+                    if sidebar_status(ui, &status, connected, busy, tone_in_flight, &audio_path, latest_tag.as_deref(), downloads, update_error.as_deref()) {
                         let _ = self.tx.send(UiCmd::CheckUpdate);
                     }
                 });
@@ -961,7 +964,7 @@ impl eframe::App for Gui {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn sidebar_status(ui: &mut egui::Ui, status: &Value, connected: bool, busy: u32, tone_in_flight: bool, audio_path: &str, latest: Option<&str>, update_error: Option<&str>) -> bool {
+fn sidebar_status(ui: &mut egui::Ui, status: &Value, connected: bool, busy: u32, tone_in_flight: bool, audio_path: &str, latest: Option<&str>, downloads: Option<u64>, update_error: Option<&str>) -> bool {
     let mut check = false;
     egui::Frame::new()
         .fill(CARD)
@@ -1008,6 +1011,9 @@ fn sidebar_status(ui: &mut egui::Ui, status: &Value, connected: bool, busy: u32,
                     ui.label(RichText::new(format!("· latest {tag}")).size(10.5).color(MUTED));
                 }
             });
+            if let Some(n) = downloads {
+                ui.label(RichText::new(format!("{n} downloads")).size(10.5).color(MUTED));
+            }
             ui.add_space(2.0);
             let btn = egui::Button::new(RichText::new("Check for updates").size(10.5))
                 .fill(Color32::TRANSPARENT)

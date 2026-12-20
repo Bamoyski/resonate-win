@@ -18,6 +18,9 @@ pub struct ReleaseInfo {
     pub tag: String,
     pub exe_url: Option<String>,
     pub page_url: String,
+    /// GitHub's download counter for the Resonate.exe asset. Aggregate and
+    /// anonymous: no user data ever leaves the machine for this.
+    pub downloads: Option<u64>,
 }
 
 /// The version compiled into this binary.
@@ -57,19 +60,20 @@ pub fn fetch_latest() -> Result<ReleaseInfo, String> {
     if tag.is_empty() {
         return Err("latest release has no tag".to_string());
     }
-    let exe_url = value["assets"]
-        .as_array()
-        .and_then(|assets| {
-            assets
-                .iter()
-                .find(|a| a["name"].as_str() == Some("Resonate.exe"))
-        })
+    let exe_asset = value["assets"].as_array().and_then(|assets| {
+        assets
+            .iter()
+            .find(|a| a["name"].as_str() == Some("Resonate.exe"))
+    });
+    let exe_url = exe_asset
         .and_then(|a| a["browser_download_url"].as_str())
         .map(str::to_string);
+    let downloads = exe_asset.and_then(|a| a["download_count"].as_u64());
     Ok(ReleaseInfo {
         tag,
         exe_url,
         page_url: value["html_url"].as_str().unwrap_or_default().to_string(),
+        downloads,
     })
 }
 

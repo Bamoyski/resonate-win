@@ -4,6 +4,9 @@ Windows GUI port of [Resonate](https://github.com/caughtquick/resonate) (MIT) fo
 **Bowers & Wilkins headphones** (wired USB-C / analog and Bluetooth, controlled over BLE GATT)
 and **Apple AirPods Pro 3**.
 
+[![Downloads](https://img.shields.io/github/downloads/Bamoyski/resonate-win/total.svg)](https://github.com/Bamoyski/resonate-win/releases)
+[![Latest release](https://img.shields.io/github/v/release/Bamoyski/resonate-win.svg)](https://github.com/Bamoyski/resonate-win/releases/latest)
+
 One exe, no CLI and no background service: **`Resonate.exe`** is the whole app. Double-click it
 and the in-process device manager handles everything. It also updates itself: it checks the latest
 GitHub release on start and offers a one-click **Download & install**.

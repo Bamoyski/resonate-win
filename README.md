@@ -66,6 +66,14 @@ How to judge a report like this:
 3. **Verify the hash** matches the release you downloaded (above), and if you want certainty,
    build from source with `cargo build --release`.
 
+## Compatibility
+
+- **Windows 10 or 11, x64.** On ARM64 Windows (Snapdragon PCs, Surface Pro X) the x64 build runs through Windows' built-in x64 emulation.
+- **No Visual C++ redistributable needed** — the C runtime is linked statically.
+- **Graphics:** OpenGL 3.3+ is used when available (lowest memory, ~113 MB). In VMs, remote-desktop sessions or machines without OpenGL, the app automatically relaunches with the Direct3D 12 renderer (including the WARP software fallback), so it still opens.
+- **Bluetooth:** any Bluetooth LE adapter for headphone control. Without one, wired-audio information still works.
+- **No installer, no admin rights** — one exe you can run from any folder.
+
 ## Build
 
 ```powershell

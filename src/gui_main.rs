@@ -1757,7 +1757,13 @@ fn show_fatal(text: &str) {
 
 fn main() {
     update::cleanup_old();
+    // OpenGL (glow) is the lighter renderer; Direct3D 12 (wgpu) is the fallback for
+    // machines without OpenGL 3.3 (VMs, remote desktop, very old GPUs).
+    let force_wgpu = std::env::var("RESONATE_RENDERER")
+        .map(|v| v.eq_ignore_ascii_case("wgpu"))
+        .unwrap_or(false);
     let options = eframe::NativeOptions {
+        renderer: if force_wgpu { eframe::Renderer::Wgpu } else { eframe::Renderer::Glow },
         viewport: egui::ViewportBuilder::default()
             .with_title("Resonate for Windows")
             .with_icon(std::sync::Arc::new(app_icon()))
@@ -1770,8 +1776,16 @@ fn main() {
         options,
         Box::new(|cc| Ok(Box::new(Gui::new(cc)))),
     ) {
+        if !force_wgpu {
+            // The OpenGL context could not be created: relaunch with the Direct3D 12
+            // renderer instead of showing an error.
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = std::process::Command::new(exe).env("RESONATE_RENDERER", "wgpu").spawn();
+            }
+            std::process::exit(0);
+        }
         show_fatal(&format!(
-            "Resonate could not start.\n\n{e}\n\nTips: on a VM or a PC without a GPU driver, make sure the latest Windows updates are installed. If the problem continues, report it at github.com/Bamoyski/resonate-win/issues."
+            "Resonate could not start.\n\n{e}\n\nTips: install the latest Windows updates and graphics driver. If the problem continues, report it at github.com/Bamoyski/resonate-win/issues."
         ));
         std::process::exit(1);
     }

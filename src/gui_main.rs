@@ -117,10 +117,11 @@ struct Gui {
     eq5_hold_until: Option<Instant>,
     show_devices: bool,
     show_help: bool,
-    // Transient toast for unsolicited headphone events (e.g. a button press).
+    // Transient toast for unsolicited headphone events (e.g. a button press):
+    // (text, shown at, hide at).
     event_seen: u64,
-    toast: Option<(String, Instant)>,
-    toast_expired: bool,
+    toast: Option<(String, Instant, Instant)>,
+    toasts_enabled: bool,
 }
 
 impl Gui {
@@ -384,7 +385,7 @@ impl Gui {
             show_help: false,
             event_seen: 0,
             toast: None,
-            toast_expired: false,
+            toasts_enabled: true,
         }
     }
 
@@ -813,10 +814,12 @@ impl eframe::App for Gui {
         if event_seq != self.event_seen {
             self.event_seen = event_seq;
             let text = status["eventText"].as_str().unwrap_or("").to_string();
-            if !text.is_empty() {
+            if self.toasts_enabled && !text.is_empty() {
                 // Longer in demo mode so a screenshot can catch it.
-                let secs = if std::env::var_os("RESONATE_GUI_DEMO").is_some() { 8 } else { 3 };
-                self.toast = Some((text, Instant::now() + Duration::from_secs(secs)));
+                let secs = if std::env::var_os("RESONATE_GUI_DEMO").is_some() { 8.0 } else { 1.5 };
+                let start = Instant::now();
+                // Replaces any toast already on screen and restarts its timer.
+                self.toast = Some((text, start, start + Duration::from_secs_f32(secs)));
             }
         }
 
@@ -902,6 +905,19 @@ impl eframe::App for Gui {
                 if nav_item(ui, "Device", self.page == Page::Device) {
                     self.page = Page::Device;
                 }
+                ui.add_space(14.0);
+                ui.separator();
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Notifications").size(12.0).color(MUTED));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if let Some(on) = toggle(ui, self.toasts_enabled) {
+                            self.toasts_enabled = on;
+                        }
+                    });
+                })
+                .response
+                .on_hover_text("Show a popup when the headphone reports a change (e.g. its noise button).");
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.add_space(4.0);
                     if sidebar_status(ui, &status, connected, busy, tone_in_flight, &audio_path, latest_tag.as_deref(), downloads, update_error.as_deref()) {
@@ -1008,11 +1024,17 @@ impl eframe::App for Gui {
         // A tiny always-on-top, click-through overlay window, so the notification
         // is visible in whatever app the user is in (driven by unsolicited
         // headphone events: noise-control button, wear sensor...).
-        if let Some((text, until)) = &self.toast {
+        if !self.toasts_enabled {
+            self.toast = None;
+        }
+        let mut toast_done = false;
+        if let Some((text, start, until)) = &self.toast {
             let now = Instant::now();
             if now < *until {
+                let elapsed = now.duration_since(*start).as_secs_f32();
                 let remaining = until.duration_since(now).as_secs_f32();
-                let alpha = (remaining / 0.4).min(1.0);
+                // Quick fade in, hold, fade out at the end.
+                let alpha = (elapsed / 0.10).min(remaining / 0.35).clamp(0.0, 1.0);
                 let text = text.clone();
                 let monitor = ctx
                     .input(|i| i.viewport().monitor_size)
@@ -1020,8 +1042,8 @@ impl eframe::App for Gui {
                 // Notifications belong in the corner of the monitor, independent of
                 // where (or whether) the main window is shown.
                 let pos = egui::pos2(
-                    (monitor.x - 352.0).max(0.0),
-                    (monitor.y - 152.0).max(0.0),
+                    (monitor.x - 282.0).max(0.0),
+                    (monitor.y - 112.0).max(0.0),
                 );
                 let viewport = egui::ViewportBuilder::default()
                     .with_decorations(false)
@@ -1029,46 +1051,40 @@ impl eframe::App for Gui {
                     .with_taskbar(false)
                     .with_active(false)
                     .with_mouse_passthrough(true)
-                    .with_inner_size([330.0, 76.0])
+                    .with_inner_size([260.0, 56.0])
                     .with_position(pos);
-                ctx.show_viewport_deferred(
-                    egui::ViewportId::from_hash_of("resonate-toast"),
-                    viewport,
-                    move |ctx, _class| {
-                        egui::CentralPanel::default()
-                            .frame(egui::Frame::new().fill(CARD).inner_margin(egui::Margin::ZERO))
-                            .show(ctx, |ui| {
-                                let rect = ui.max_rect();
-                                let bar = egui::Rect::from_min_size(rect.min, egui::vec2(4.0, rect.height()));
-                                ui.painter().rect_filled(bar, 0.0, ACCENT.gamma_multiply(alpha));
-                                ui.add_space(8.0);
-                                ui.horizontal(|ui| {
-                                    ui.add_space(12.0);
-                                    dot(ui, ACCENT.gamma_multiply(alpha), 5.0);
-                                    ui.add_space(2.0);
-                                    ui.vertical(|ui| {
-                                        let (title, value) = text
-                                            .split_once(": ")
-                                            .unwrap_or(("Headphone", text.as_str()));
-                                        ui.label(RichText::new(title).size(11.0).color(MUTED.gamma_multiply(alpha)));
-                                        ui.label(RichText::new(value).size(16.0).strong().color(TEXT.gamma_multiply(alpha)));
-                                    });
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        ui.add_space(4.0);
-                                        ui.label(RichText::new("Resonate").size(10.5).color(MUTED.gamma_multiply(alpha)));
-                                    });
+                let toast_id = egui::ViewportId::from_hash_of("resonate-toast");
+                // Keep the overlay repainting: new text replaces the old toast and
+                // the fade needs fresh frames.
+                ctx.request_repaint_of(toast_id);
+                ctx.show_viewport_deferred(toast_id, viewport, move |ctx, _class| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::new().fill(CARD).inner_margin(egui::Margin::ZERO))
+                        .show(ctx, |ui| {
+                            let rect = ui.max_rect();
+                            let bar = egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height()));
+                            ui.painter().rect_filled(bar, 0.0, ACCENT.gamma_multiply(alpha));
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(10.0);
+                                dot(ui, ACCENT.gamma_multiply(alpha), 4.0);
+                                ui.add_space(1.0);
+                                ui.vertical(|ui| {
+                                    let (title, value) = text
+                                        .split_once(": ")
+                                        .unwrap_or(("Headphone", text.as_str()));
+                                    ui.label(RichText::new(title).size(10.0).color(MUTED.gamma_multiply(alpha)));
+                                    ui.label(RichText::new(value).size(14.0).strong().color(TEXT.gamma_multiply(alpha)));
                                 });
                             });
-                    },
-                );
-                self.toast_expired = false;
+                        });
+                });
             } else {
-                self.toast_expired = true;
+                toast_done = true;
             }
         }
-        if self.toast_expired {
+        if toast_done {
             self.toast = None;
-            self.toast_expired = false;
         }
     }
 }

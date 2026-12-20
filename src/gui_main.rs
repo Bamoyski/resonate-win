@@ -165,10 +165,16 @@ impl Gui {
                     // independent of the telemetry tick so it stays snappy.
                     {
                         let drain_mgr = manager.clone();
+                        let drain_ctx = ctx.clone();
                         tokio::spawn(async move {
                             loop {
                                 tokio::time::sleep(Duration::from_millis(150)).await;
-                                drain_mgr.drain_events().await;
+                                if drain_mgr.drain_events().await {
+                                    // Wake the GUI even when its window is minimized or
+                                    // occluded, so a toast is never stuck waiting for a
+                                    // repaint that Windows would otherwise throttle.
+                                    drain_ctx.request_repaint();
+                                }
                             }
                         });
                     }

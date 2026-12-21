@@ -133,6 +133,11 @@ struct Gui {
 impl Gui {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         apply_style(&cc.egui_ctx);
+        // The app may have been relaunched by its own updater from a background
+        // thread, which gets no foreground rights: ask for focus explicitly so the
+        // window shows up instead of hiding behind other windows or minimized.
+        cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
 
         let shared = Arc::new(Mutex::new(Shared::default()));
         let (tx, mut rx) = mpsc::unbounded_channel::<UiCmd>();
@@ -306,11 +311,32 @@ impl Gui {
                                         .unwrap_or_else(|e| Err(e.to_string()));
                                     match result {
                                         Ok(()) => {
-                                            // Relaunch the freshly installed exe and quit this one.
-                                            if let Ok(exe) = std::env::current_exe() {
-                                                let _ = std::process::Command::new(exe).spawn();
+                                            // Relaunch the freshly installed exe, give it time to
+                                            // come up, then quit this instance. If the relaunch
+                                            // fails, stay alive and say so.
+                                            let spawned = std::env::current_exe()
+                                                .map_err(|e| e.to_string())
+                                                .and_then(|exe| {
+                                                    std::process::Command::new(exe)
+                                                        .spawn()
+                                                        .map(|_| ())
+                                                        .map_err(|e| e.to_string())
+                                                });
+                                            match spawned {
+                                                Ok(()) => {
+                                                    tokio::time::sleep(Duration::from_millis(900)).await;
+                                                    std::process::exit(0);
+                                                }
+                                                Err(e) => {
+                                                    let mut s = shared.lock().unwrap();
+                                                    s.updating = false;
+                                                    s.update_error = Some(format!(
+                                                        "Update installed, but Resonate could not restart itself ({e}). Close this window and open Resonate again."
+                                                    ));
+                                                    drop(s);
+                                                    ctx.request_repaint();
+                                                }
                                             }
-                                            std::process::exit(0);
                                         }
                                         Err(e) => {
                                             let mut s = shared.lock().unwrap();

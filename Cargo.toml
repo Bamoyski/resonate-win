@@ -1,6 +1,6 @@
 [package]
 name = "resonate-win"
-version = "0.5.3"
+version = "0.5.5"
 edition = "2024"
 license = "MIT"
 description = "Windows GUI for Resonate: Bowers & Wilkins headphones and Apple AirPods Pro 3"

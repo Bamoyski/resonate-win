@@ -215,7 +215,24 @@ pub async fn scan_devices(timeout: Duration, stop_on_bw_match: bool) -> Result<V
         .into_values()
         .filter(|d| is_likely_bw(&d.name) || apple(&d.name))
         .collect();
-    list.sort_by_key(|d| std::cmp::Reverse(d.rssi.unwrap_or(i16::MIN)));
+    // The same headphone can appear twice (connected instance + advertiser) under
+    // different WinRT identifiers; keep one entry per address (or name), preferring
+    // the connected one.
+    list.sort_by_key(|d| (!d.connected, std::cmp::Reverse(d.rssi.unwrap_or(i16::MIN))));
+    let mut seen: Vec<(String, String)> = Vec::new();
+    list.retain(|d| {
+        let key = if d.address.is_empty() {
+            (String::new(), d.name.to_lowercase())
+        } else {
+            (d.address.clone(), String::new())
+        };
+        if seen.contains(&key) {
+            false
+        } else {
+            seen.push(key);
+            true
+        }
+    });
     Ok(list)
 }
 

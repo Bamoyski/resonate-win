@@ -544,8 +544,10 @@ fn scan_render_endpoints(tokens: &[String]) -> (Vec<AudioEndpoint>, bool) {
     const PKEY_DEVICE_DESC: &str = "{a45c254e-df1c-4efd-8020-67d146a850e0},2";
     const PKEY_DEVICE_FORMAT: &str = "{f19f064d-082c-4e27-bc73-6882a1bb8e4c},0";
 
-    // 1. USB device tree: does a matching USB device exist (e.g. Px7 S2e USB audio)?
-    let mut usb_present = false;
+    // 1. USB device tree: a matching USB device entry exists (e.g. Px7 S2e USB audio).
+    // NOTE: the enum tree keeps entries for unplugged devices forever, so this is
+    // only a hint - step 2 decides whether the device is actually present.
+    let mut usb_enum_match = false;
     if let Some(usb_key) = reg::open(r"SYSTEM\CurrentControlSet\Enum\USB") {
         'outer: for vid in reg::subkeys(&usb_key) {
             let Some(vid_key) = reg::open(&format!(r"SYSTEM\CurrentControlSet\Enum\USB\{vid}")) else {
@@ -565,7 +567,7 @@ fn scan_render_endpoints(tokens: &[String]) -> (Vec<AudioEndpoint>, bool) {
                     }
                 }
                 if name_matches(&hay, tokens) {
-                    usb_present = true;
+                    usb_enum_match = true;
                     break 'outer;
                 }
             }
@@ -575,7 +577,7 @@ fn scan_render_endpoints(tokens: &[String]) -> (Vec<AudioEndpoint>, bool) {
     // 2. Render endpoints.
     let mut endpoints = Vec::new();
     let Some(root) = reg::open(MM_RENDER) else {
-        return (endpoints, usb_present);
+        return (endpoints, false);
     };
     for id in reg::subkeys(&root) {
         let base = format!(r"{MM_RENDER}\{id}");
@@ -605,9 +607,16 @@ fn scan_render_endpoints(tokens: &[String]) -> (Vec<AudioEndpoint>, bool) {
                 device_desc,
                 state,
                 mix_format,
-                usb_backed: usb_present,
+                usb_backed: false,
             });
         }
+    }
+    // A stale USB enum entry plus an unplugged/not-present endpoint (state 4 or 8)
+    // must not be reported as wired USB audio.
+    let endpoint_present = endpoints.iter().any(|e| e.state != 4 && e.state != 8);
+    let usb_present = usb_enum_match && endpoint_present;
+    for endpoint in &mut endpoints {
+        endpoint.usb_backed = usb_present;
     }
     (endpoints, usb_present)
 }

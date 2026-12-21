@@ -13,3 +13,6 @@ dout.txt
 
 # Generated from the dependency tree; attached to releases, not committed
 /THIRD-PARTY-LICENSES.md
+
+# Local-only download counter page (never published)
+/tools/downloads-check.html

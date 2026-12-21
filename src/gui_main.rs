@@ -67,6 +67,8 @@ struct Shared {
     tone_in_flight: bool,
     tone_hold_until: Option<Instant>,
     tone_failures: u32,
+    /// Paired multipoint devices as last reported by the headphone.
+    mp_devices: Vec<Value>,
     // Self-update: the latest release tag from GitHub, set when it is newer than us.
     latest_tag: Option<String>,
     downloads: Option<u64>,
@@ -193,9 +195,15 @@ impl Gui {
                                         shared.lock().unwrap().busy += 1;
                                     }
                                     ctx.request_repaint();
+                                    let is_multipoint = command == "multipoint";
                                     let resp = manager.dispatch(Request { id: 0, command, args }).await;
                                     {
                                         let mut s = shared.lock().unwrap();
+                                        if is_multipoint && resp.ok {
+                                            if let Some(Value::Array(arr)) = &resp.data {
+                                                s.mp_devices = arr.clone();
+                                            }
+                                        }
                                         if !quiet {
                                             s.busy = s.busy.saturating_sub(1);
                                             s.last_ok = resp.ok;
@@ -761,7 +769,7 @@ impl eframe::App for Gui {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(250));
 
-        let (status, busy, last_message, last_message_at, last_ok, devices, scanning, tone_in_flight, tone_hold_until, tone_failures, auto_connect_error, update_available, updating, update_error, latest_tag, downloads) = {
+        let (status, busy, last_message, last_message_at, last_ok, devices, scanning, tone_in_flight, tone_hold_until, tone_failures, auto_connect_error, update_available, updating, update_error, latest_tag, downloads, mp_devices) = {
             let s = self.shared.lock().unwrap();
             (
                 s.status.clone(),
@@ -780,6 +788,7 @@ impl eframe::App for Gui {
                 s.update_error.clone(),
                 s.latest_tag.clone(),
                 s.downloads,
+                s.mp_devices.clone(),
             )
         };
         // Messages are transient: one line, truncated, and they expire so nothing
@@ -1014,7 +1023,7 @@ impl eframe::App for Gui {
                         if !connected {
                             self.disconnected_hint(ui, busy);
                         } else if is_bw {
-                            self.device(ui, &status, ear_detection, wear_sens, standby, action_button.clone(), wired, busy, &device_name, &audio_path, &audio_detail, &bw_class, &model_name, &last_message);
+                            self.device(ui, &status, ear_detection, wear_sens, standby, action_button.clone(), wired, busy, &device_name, &audio_path, &audio_detail, &bw_class, &model_name, &last_message, &mp_devices);
                         } else {
                             self.apple_note(ui);
                         }
@@ -1601,6 +1610,7 @@ impl Gui {
         bw_class: &str,
         model_name: &str,
         last_message: &str,
+        mp_devices: &[Value],
     ) {
         // Wear detection.
         let mut wear_tip = "Pick a sensitivity level to see what it does.";
@@ -1688,6 +1698,33 @@ impl Gui {
                 ui.add_space(4.0);
                 if ui.add_enabled(busy == 0, egui::Button::new("List paired devices")).clicked() {
                     self.send("multipoint", &["list"]);
+                }
+                for d in mp_devices {
+                    let id = d["id"].as_i64().unwrap_or(-1);
+                    let name = d["name"].as_str().unwrap_or("Unknown");
+                    let addr = d["address"].as_str().unwrap_or("");
+                    let conn = d["connected"].as_bool().unwrap_or(false);
+                    ui.add_space(2.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("{name}")).size(12.5).color(TEXT));
+                        if conn {
+                            pill(ui, "connected", SUCCESS);
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let (label, action) = if conn { ("Disconnect", "disconnect") } else { ("Connect", "connect") };
+                            if ui.add_enabled(busy == 0 && id >= 0, egui::Button::new(label).corner_radius(5.0_f32)).clicked() {
+                                let id_s = id.to_string();
+                                self.send("multipoint", &[action, id_s.as_str()]);
+                            }
+                        });
+                    });
+                    if !addr.is_empty() {
+                        ui.label(RichText::new(addr).size(10.5).color(MUTED));
+                    }
+                }
+                if !mp_devices.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Tip: disconnecting the other device is how you turn multipoint off — the headphone has no single switch.").size(10.5).color(MUTED));
                 }
             }
             ui.add_space(8.0);

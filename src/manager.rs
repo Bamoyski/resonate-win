@@ -272,12 +272,21 @@ impl DeviceManager {
         payload: &T,
         get_cmd: BWRPCCommand,
     ) -> Result<BWRPCMessage, String> {
-        let set_resp = self.bw_send(set_cmd, Some(payload), REPLY_TIMEOUT).await?;
-        if !set_resp.succeeded() {
-            return Err(format!(
-                "Headphone rejected {} (device error {})",
-                set_cmd.name, set_resp.error_code
-            ));
+        match self.bw_send(set_cmd, Some(payload), REPLY_TIMEOUT).await {
+            Ok(set_resp) if !set_resp.succeeded() => {
+                return Err(format!(
+                    "Headphone rejected {} (device error {})",
+                    set_cmd.name, set_resp.error_code
+                ));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                // BLE acks get lost: the change may have been applied anyway, so
+                // let the read-back below decide instead of failing outright.
+                if self.verbose() {
+                    eprintln!("[B&W] {} reply lost ({e}); verifying by read-back", set_cmd.name);
+                }
+            }
         }
         tokio::time::sleep(READBACK_DELAY).await;
         let mut get_resp = self.bw_get(get_cmd).await?;
@@ -916,7 +925,24 @@ impl DeviceManager {
 
         let mut set_resp = match self.bw_send(BWRPCatalog::ANC_SET, Some(&wire_val), REPLY_TIMEOUT).await {
             Ok(m) => m,
-            Err(e) => return (false, format!("Failed to send B&W ANC command: {e}")),
+            Err(e) => {
+                // BLE acks get lost: the headphone often applies the change without
+                // its reply reaching us in time. Verify by read-back before failing.
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                if let Ok(m) = self.bw_get(BWRPCatalog::ANC_GET).await {
+                    if m.succeeded() && m.decode_u8() == Some(wire_val) {
+                        self.state.write().await.noise_mode = target_mode.as_canonical_str().to_string();
+                        return (
+                            true,
+                            format!(
+                                "ANC set to '{}' (no acknowledgement received, but the headphone's read-back confirms it)",
+                                target_mode.as_canonical_str()
+                            ),
+                        );
+                    }
+                }
+                return (false, format!("Failed to send B&W ANC command: {e}"));
+            }
         };
 
         // Dynamic profile fallback on device error 6. Only allowed for hardware

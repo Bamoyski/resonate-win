@@ -1685,16 +1685,6 @@ impl DeviceManager {
                 if !connected || vendor != "Bowers & Wilkins" {
                     return Response::err(0, "No active Bowers & Wilkins headphone supporting multipoint");
                 }
-                let path = self.refresh_audio_path().await;
-                if path.is_wired() {
-                    return Response::err(
-                        0,
-                        format!(
-                            "Multipoint is hidden on wired audio paths (current path: {}). Switch to Bluetooth to manage multipoint.",
-                            path.as_str()
-                        ),
-                    );
-                }
                 let action_owned = if arg0.is_empty() || arg0.eq_ignore_ascii_case("list") {
                     "list".to_string()
                 } else {

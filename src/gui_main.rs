@@ -1692,9 +1692,9 @@ impl Gui {
         card(ui, |ui| {
             section(ui, "Multipoint & name", None);
             if wired {
-                ui.label(RichText::new("Multipoint is hidden while wired audio (USB-C / 3.5 mm) is active.").size(12.0).color(WARN));
-            } else {
-                ui.label(RichText::new("Devices paired to the headphone's multipoint slots.").size(12.0).color(MUTED));
+                ui.label(RichText::new("Wired audio is active, but the headphone's Bluetooth links can still be managed here.").size(11.5).color(MUTED));
+            }
+            ui.label(RichText::new("Devices paired to the headphone's multipoint slots.").size(12.0).color(MUTED));
                 ui.add_space(4.0);
                 if ui.add_enabled(busy == 0, egui::Button::new("List paired devices")).clicked() {
                     self.send("multipoint", &["list"]);
@@ -1726,7 +1726,6 @@ impl Gui {
                     ui.add_space(4.0);
                     ui.label(RichText::new("Tip: disconnecting the other device is how you turn multipoint off — the headphone has no single switch.").size(10.5).color(MUTED));
                 }
-            }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui.add_enabled(busy == 0, egui::Button::new("Use model name")).clicked() {

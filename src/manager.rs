@@ -1351,23 +1351,48 @@ impl DeviceManager {
             ));
         };
         let idx = dev.id as u8;
-        let (cmd, verb) = if action == "connect" {
-            (BWRPCatalog::PAIRED_DEVICE_CONNECT, "connect")
-        } else {
-            (BWRPCatalog::PAIRED_DEVICE_DISCONNECT, "disconnect")
+        let (cmd, verb) = match action {
+            "connect" => (BWRPCatalog::PAIRED_DEVICE_CONNECT, "connect"),
+            "remove" => (BWRPCatalog::PAIRED_DEVICE_REMOVE, "remove"),
+            _ => (BWRPCatalog::PAIRED_DEVICE_DISCONNECT, "disconnect"),
         };
         match self.bw_send(cmd, Some(&idx), Duration::from_millis(2000)).await {
             Ok(resp) if resp.succeeded() => {
                 *self.bw_paired_at.lock().await = None;
-                tokio::time::sleep(Duration::from_millis(300)).await;
-                let _ = self.refresh_bw_multipoint(true).await;
-                Ok((
-                    true,
-                    format!(
-                        "Requested {verb} for multipoint device [{}]: {} ({})",
-                        dev.id, dev.name, dev.address
+                // Give the headphone a moment, then poll until the list reflects the
+                // request: phones often reconnect immediately, which used to look
+                // like the button did nothing.
+                let mut final_connected = None;
+                let mut final_listed = true;
+                for _ in 0..5 {
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                    let Ok(list) = self.refresh_bw_multipoint(true).await else {
+                        continue;
+                    };
+                    let entry = list.iter().find(|d| d.id == dev.id);
+                    final_connected = entry.map(|d| d.connected);
+                    final_listed = entry.is_some();
+                    let done = match action {
+                        "connect" => final_connected == Some(true),
+                        "remove" => !final_listed,
+                        _ => final_connected == Some(false),
+                    };
+                    if done {
+                        break;
+                    }
+                }
+                let msg = match (action, final_connected, final_listed) {
+                    ("disconnect", Some(true), _) => format!(
+                        "Requested disconnect for {}, but it reconnected immediately - turn off Bluetooth on that device to keep it disconnected",
+                        dev.name
                     ),
-                ))
+                    ("disconnect", _, _) => format!("Disconnected multipoint device [{}]: {} ({})", dev.id, dev.name, dev.address),
+                    ("connect", Some(true), _) => format!("Connected multipoint device [{}]: {} ({})", dev.id, dev.name, dev.address),
+                    ("connect", _, _) => format!("Requested connect for {}, but the headphone does not report it connected yet", dev.name),
+                    ("remove", _, _) => format!("Removed pairing for [{}]: {} ({})", dev.id, dev.name, dev.address),
+                    _ => format!("{verb} requested for {} ({})", dev.name, dev.address),
+                };
+                Ok((true, msg))
             }
             Ok(resp) => Err(format!(
                 "Headphone rejected multipoint {verb} for {} (device error {})",
@@ -1715,7 +1740,7 @@ impl DeviceManager {
                         }
                         Err(e) => Response::err(0, e),
                     },
-                    "connect" | "disconnect" => {
+                    "connect" | "disconnect" | "remove" => {
                         let target = args.get(1).cloned().unwrap_or_default();
                         match self.multipoint_target(action, &target).await {
                             Ok((true, msg)) => Response::ok(0, msg, Some(json!(self.bw_paired.lock().await.clone()))),
@@ -1725,7 +1750,7 @@ impl DeviceManager {
                     }
                     other => Response::err(
                         0,
-                        format!("Unknown multipoint action '{other}'. Use list, connect <target>, or disconnect <target>."),
+                        format!("Unknown multipoint action '{other}'. Use list, connect <target>, disconnect <target>, or remove <target>."),
                     ),
                 }
             }

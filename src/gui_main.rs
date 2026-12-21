@@ -126,6 +126,8 @@ struct Gui {
     toasts_enabled: bool,
     toast_visible: bool,
     toast_pos: Option<egui::Pos2>,
+    /// Device id awaiting a second click for "remove pairing".
+    mp_confirm: Option<i64>,
 }
 
 impl Gui {
@@ -196,6 +198,7 @@ impl Gui {
                                     }
                                     ctx.request_repaint();
                                     let is_multipoint = command == "multipoint";
+                                    let is_disconnect = command == "disconnect";
                                     let resp = manager.dispatch(Request { id: 0, command, args }).await;
                                     {
                                         let mut s = shared.lock().unwrap();
@@ -203,6 +206,9 @@ impl Gui {
                                             if let Some(Value::Array(arr)) = &resp.data {
                                                 s.mp_devices = arr.clone();
                                             }
+                                        }
+                                        if is_disconnect && resp.ok {
+                                            s.mp_devices.clear();
                                         }
                                         if !quiet {
                                             s.busy = s.busy.saturating_sub(1);
@@ -398,6 +404,7 @@ impl Gui {
             toasts_enabled: true,
             toast_visible: false,
             toast_pos: None,
+            mp_confirm: None,
         }
     }
 
@@ -1715,6 +1722,18 @@ impl Gui {
                             if ui.add_enabled(busy == 0 && id >= 0, egui::Button::new(label).corner_radius(5.0_f32)).clicked() {
                                 let id_s = id.to_string();
                                 self.send("multipoint", &[action, id_s.as_str()]);
+                            }
+                            if self.mp_confirm == Some(id) {
+                                if ui.add_enabled(busy == 0, egui::Button::new(RichText::new("Really remove?").color(ON_ACCENT)).fill(BAD).corner_radius(5.0_f32)).clicked() {
+                                    let id_s = id.to_string();
+                                    self.mp_confirm = None;
+                                    self.send("multipoint", &["remove", id_s.as_str()]);
+                                }
+                                if ui.add_enabled(busy == 0, egui::Button::new("Cancel")).clicked() {
+                                    self.mp_confirm = None;
+                                }
+                            } else if ui.add_enabled(busy == 0 && id >= 0, egui::Button::new("Remove").corner_radius(5.0_f32)).on_hover_text("Forget this pairing on the headphone (the device must pair again).").clicked() {
+                                self.mp_confirm = Some(id);
                             }
                         });
                     });

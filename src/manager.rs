@@ -27,8 +27,8 @@ use crate::bw_models::{
 use crate::ipc::{Request, Response};
 use crate::protocols::bw::{
     BWRPC, BWRPCCommand, BWRPCMessage, BWRPCatalog, BwAncMode, BwAncWireProfile, BwPairedDevice,
-    decode_paired_device, format_bw_5band, format_bw_tone, parse_bw_action_button,
-    parse_bw_paired_count, parse_bw_wear_sensitivity,
+    decode_paired_device, decode_software_version, format_bw_5band, format_bw_tone,
+    parse_bw_action_button, parse_bw_paired_count, parse_bw_wear_sensitivity,
 };
 use crate::settings::Settings;
 use crate::state::ResonateState;
@@ -203,7 +203,9 @@ impl DeviceManager {
         *self.bw_events.lock().await = None;
         *self.bw_paired.lock().await = Vec::new();
         *self.bw_paired_at.lock().await = None;
-        self.state.write().await.bw_class.clear();
+        let mut s = self.state.write().await;
+        s.bw_class.clear();
+        s.bw_firmware.clear();
     }
 
     async fn get_profile(&self) -> BwAncWireProfile {
@@ -620,6 +622,18 @@ impl DeviceManager {
 
     // ------------------------------------------------------------------ connect
 
+    async fn fetch_bw_firmware(&self) -> Option<String> {
+        let session = self.bw_session().await.ok()?;
+        let msg = session
+            .send_and_wait::<()>(BWRPCatalog::SOFTWARE_VERSION_GET, None, GET_TIMEOUT)
+            .await
+            .ok()?;
+        if !msg.succeeded() {
+            return None;
+        }
+        decode_software_version(msg.payload_bytes.as_deref()?)
+    }
+
     async fn connect_bw(&self, selector: Option<&str>) -> Response {
         let session = match BwSession::connect(selector).await {
             Ok(s) => Arc::new(s),
@@ -668,6 +682,7 @@ impl DeviceManager {
             s.vendor = "Bowers & Wilkins".to_string();
             s.model_name = model_name;
             s.bw_class = class.as_str().to_string();
+            s.bw_firmware.clear();
             s.audio_sink.clear();
             s.equalizer_preset.clear();
             s.bw_eq_mode.clear();
@@ -690,6 +705,13 @@ impl DeviceManager {
         // on WinRT before the first telemetry burst.
         tokio::time::sleep(Duration::from_millis(500)).await;
         self.refresh_telemetry().await;
+        // Best-effort firmware version, queried once per connection. Used for
+        // diagnostics / feedback; a headphone that does not answer is fine.
+        let firmware = self.fetch_bw_firmware().await.unwrap_or_default();
+        {
+            let mut s = self.state.write().await;
+            s.bw_firmware = firmware;
+        }
         self.refresh_audio_path().await;
         let path = self.state.read().await.audio_path.clone();
         Response::ok(
@@ -725,6 +747,8 @@ impl DeviceManager {
                 name.clone()
             };
             s.vendor = "Apple".to_string();
+            s.bw_class.clear();
+            s.bw_firmware.clear();
             s.audio_sink.clear();
         }
         self.refresh_audio_path().await;
@@ -882,6 +906,7 @@ impl DeviceManager {
             s.connected = false;
             s.connection_state = "disconnected".to_string();
             s.bw_class.clear();
+            s.bw_firmware.clear();
             s.audio_path = "disconnected".to_string();
             s.audio_detail.clear();
             s.audio_sink.clear();

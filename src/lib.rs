@@ -8,6 +8,7 @@
 
 pub mod audio;
 pub mod bw_models;
+pub mod feedback;
 pub mod ipc;
 pub mod manager;
 pub mod protocols;

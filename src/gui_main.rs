@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use egui::{Align2, Color32, FontId, RichText, Stroke};
+use resonate_win::feedback;
 use resonate_win::ipc::Request;
 use resonate_win::manager::DeviceManager;
 use resonate_win::update;
@@ -98,6 +99,11 @@ enum Page {
     Device,
 }
 
+enum SidebarAction {
+    CheckUpdate,
+    Feedback,
+}
+
 struct Gui {
     shared: Arc<Mutex<Shared>>,
     tx: mpsc::UnboundedSender<UiCmd>,
@@ -128,6 +134,11 @@ struct Gui {
     toast_pos: Option<egui::Pos2>,
     /// Device id awaiting a second click for "remove pairing".
     mp_confirm: Option<i64>,
+    // Feedback dialog.
+    show_feedback: bool,
+    feedback_text: String,
+    feedback_include_diag: bool,
+    feedback_notice: Option<String>,
 }
 
 impl Gui {
@@ -207,10 +218,8 @@ impl Gui {
                                     let resp = manager.dispatch(Request { id: 0, command, args }).await;
                                     {
                                         let mut s = shared.lock().unwrap();
-                                        if is_multipoint && resp.ok {
-                                            if let Some(Value::Array(arr)) = &resp.data {
-                                                s.mp_devices = arr.clone();
-                                            }
+                                        if is_multipoint && resp.ok && let Some(Value::Array(arr)) = &resp.data {
+                                            s.mp_devices = arr.clone();
                                         }
                                         if is_disconnect && resp.ok {
                                             s.mp_devices.clear();
@@ -431,6 +440,10 @@ impl Gui {
             toast_visible: false,
             toast_pos: None,
             mp_confirm: None,
+            show_feedback: false,
+            feedback_text: String::new(),
+            feedback_include_diag: true,
+            feedback_notice: None,
         }
     }
 
@@ -738,6 +751,7 @@ fn demo_status() -> Option<Value> {
         "deviceName": if five { "Bowers & Wilkins Px7 S3" } else { "Bowers & Wilkins Px7 S2e" },
         "modelName": if five { "Px7 S3" } else { "Px7 S2e" },
         "bwClass": if five { "five_band" } else { "original_px8" },
+        "bwFirmware": "2.1.5",
         "audioPath": "usb_audio",
         "audioDetail": "USB-C audio via 'Bowers & Wilkins Px7 S2'; WASAPI mix format 48000 Hz, 2 ch, 24 bit",
         "audioSink": "Bowers & Wilkins Px7 S2",
@@ -966,8 +980,16 @@ impl eframe::App for Gui {
                 .on_hover_text("Show a popup when the headphone reports a change (e.g. its noise button).");
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.add_space(4.0);
-                    if sidebar_status(ui, &status, connected, busy, tone_in_flight, &audio_path, latest_tag.as_deref(), downloads, update_error.as_deref()) {
-                        let _ = self.tx.send(UiCmd::CheckUpdate);
+                    if let Some(action) = sidebar_status(ui, &status, connected, busy, tone_in_flight, &audio_path, latest_tag.as_deref(), downloads, update_error.as_deref()) {
+                        match action {
+                            SidebarAction::CheckUpdate => {
+                                let _ = self.tx.send(UiCmd::CheckUpdate);
+                            }
+                            SidebarAction::Feedback => {
+                                self.show_feedback = true;
+                                self.feedback_notice = None;
+                            }
+                        }
                     }
                 });
             });
@@ -1066,6 +1088,9 @@ impl eframe::App for Gui {
             });
         });
 
+        // ------------------------------------------------------------ feedback dialog
+        self.feedback_window(ctx, &status, &last_message);
+
         // ------------------------------------------------------------ toast
         // A tiny always-on-top, click-through overlay window, so the notification
         // is visible in whatever app the user is in (driven by unsolicited
@@ -1156,8 +1181,8 @@ impl eframe::App for Gui {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn sidebar_status(ui: &mut egui::Ui, status: &Value, connected: bool, busy: u32, tone_in_flight: bool, audio_path: &str, latest: Option<&str>, downloads: Option<u64>, update_error: Option<&str>) -> bool {
-    let mut check = false;
+fn sidebar_status(ui: &mut egui::Ui, status: &Value, connected: bool, busy: u32, tone_in_flight: bool, audio_path: &str, latest: Option<&str>, downloads: Option<u64>, update_error: Option<&str>) -> Option<SidebarAction> {
+    let mut action = None;
     egui::Frame::new()
         .fill(CARD)
         .corner_radius(8.0_f32)
@@ -1211,14 +1236,20 @@ fn sidebar_status(ui: &mut egui::Ui, status: &Value, connected: bool, busy: u32,
                 .fill(Color32::TRANSPARENT)
                 .min_size(egui::vec2(ui.available_width(), 0.0));
             if ui.add(btn).clicked() {
-                check = true;
+                action = Some(SidebarAction::CheckUpdate);
+            }
+            let feedback_btn = egui::Button::new(RichText::new("Send feedback").size(10.5))
+                .fill(Color32::TRANSPARENT)
+                .min_size(egui::vec2(ui.available_width(), 0.0));
+            if ui.add(feedback_btn).on_hover_text("Open a GitHub issue with your headphone details and app version filled in. Nothing is sent until you press Submit on GitHub.").clicked() {
+                action = Some(SidebarAction::Feedback);
             }
             if let Some(err) = update_error {
                 ui.label(RichText::new(one_line(err)).size(10.0).color(BAD));
             }
             });
         });
-    check
+    action
 }
 
 fn battery_bar(ui: &mut egui::Ui, percent: i64, charging: bool) {
@@ -1238,6 +1269,74 @@ fn battery_bar(ui: &mut egui::Ui, percent: i64, charging: bool) {
 }
 
 impl Gui {
+    fn feedback_window(&mut self, ctx: &egui::Context, status: &Value, last_message: &str) {
+        if !self.show_feedback {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Send feedback")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_width(500.0)
+            .show(ctx, |ui| {
+                ui.set_width(500.0);
+                ui.label(RichText::new("Tell us what worked or what didn't. “Open GitHub issue” opens a new issue in your browser with your text and diagnostics already filled in — nothing is sent until you press Submit there.").size(12.0).color(MUTED));
+                ui.add_space(8.0);
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.feedback_text)
+                        .desired_rows(6)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("e.g. Px7 S3: ANC, 5-band EQ and multipoint all worked. Firmware 2.1.5."),
+                );
+                ui.add_space(6.0);
+                ui.checkbox(
+                    &mut self.feedback_include_diag,
+                    "Include diagnostics (app version, Windows, headphone model, connection details)",
+                );
+                let diag = feedback::format_diagnostics(status, last_message);
+                if self.feedback_include_diag {
+                    egui::CollapsingHeader::new("Preview diagnostics").show(ui, |ui| {
+                        ui.label(RichText::new(diag.clone()).size(10.5).color(MUTED).monospace());
+                    });
+                }
+                ui.add_space(8.0);
+                let body = feedback::issue_body(&self.feedback_text, if self.feedback_include_diag { &diag } else { "" });
+                let title = feedback::issue_title(status);
+                let mut close = false;
+                ui.horizontal(|ui| {
+                    let open_btn = egui::Button::new(RichText::new("Open GitHub issue").color(ON_ACCENT))
+                        .fill(ACCENT)
+                        .corner_radius(5.0_f32);
+                    if ui.add(open_btn).on_hover_text("Opens a new issue on GitHub in your browser. You can edit it before submitting.").clicked() {
+                        let url = feedback::issue_url(&title, &body);
+                        match feedback::open_url(&url) {
+                            Ok(()) => self.feedback_notice = Some("Opened GitHub in your browser — review and press Submit there.".to_string()),
+                            Err(e) => self.feedback_notice = Some(format!("Could not open your browser ({e}). Use “Copy issue text” and paste it into an issue manually.")),
+                        }
+                    }
+                    if ui.button("Copy issue text").on_hover_text("Copies your text plus diagnostics to the clipboard.").clicked() {
+                        ui.ctx().copy_text(format!("{title}\n\n{body}"));
+                        self.feedback_notice = Some("Copied the issue title, text and diagnostics to your clipboard.".to_string());
+                    }
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                });
+                if let Some(notice) = &self.feedback_notice {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(notice).size(11.0).color(MUTED));
+                }
+                if close {
+                    self.show_feedback = false;
+                }
+            });
+        if !open {
+            self.show_feedback = false;
+        }
+    }
+
     fn page_header(&self, ui: &mut egui::Ui, title: &str, subtitle: &str) {
         ui.label(RichText::new(title).size(26.0).color(TEXT));
         ui.label(RichText::new(subtitle).size(12.5).color(MUTED));

@@ -27,5 +27,7 @@ on 3.5 mm the headphone is off and cannot be controlled.
 | No Bluetooth at all | You can still use wired audio; control is not possible without Bluetooth LE. |
 | Window does not open (VM / no GPU driver) | The app tries OpenGL first and falls back to Direct3D 12 automatically. If no window appears at all, install the latest Windows updates and graphics driver. |
 
-Stuck? Open **Troubleshooting & help** inside the app and press **Copy diagnostics** before
-reporting the problem at <https://github.com/Bamoyski/resonate-win/issues>.
+Stuck? Press **Send feedback** in the sidebar: it opens a GitHub issue at
+<https://github.com/Bamoyski/resonate-win/issues> with your headphone model, app version and
+connection details filled in. Nothing is sent until you review it and press **Submit** on GitHub.
+You can also open **Troubleshooting & help** inside the app and press **Copy diagnostics**.

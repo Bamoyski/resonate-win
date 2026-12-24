@@ -39,6 +39,8 @@ pub struct ResonateState {
     pub bw_eq_bands: Option<Vec<i32>>,
     /// Resolved B&W protocol class: `"original_px8"`, `"five_band"`, `"in_ear"`, or `""` (not B&W).
     pub bw_class: String,
+    /// Headphone software/firmware version as reported by the device, or `""` if unknown.
+    pub bw_firmware: String,
     /// Windows audio path: `"bt_a2dp"`, `"usb_audio"`, `"analog"`, `"disconnected"`.
     pub audio_path: String,
     /// Extra human detail for the audio path (endpoint name, mix format, or note).
@@ -90,6 +92,7 @@ impl ResonateState {
             "bwTreble": s.bw_treble,
             "bwEqBands": s.bw_eq_bands,
             "bwClass": s.bw_class,
+            "bwFirmware": s.bw_firmware,
             "eventText": s.event_text,
             "eventSeq": s.event_seq,
         }))

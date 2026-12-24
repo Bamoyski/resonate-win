@@ -264,6 +264,64 @@ impl BWRPCMessage {
     }
 }
 
+/// Decodes the software/firmware version payload from `SOFTWARE_VERSION_GET`
+/// (`0x02:0x01`). Firmware revisions have been seen as MessagePack strings,
+/// integers, arrays and maps, so accept each shape and fall back to hex.
+pub fn decode_software_version(payload: &[u8]) -> Option<String> {
+    use std::io::Cursor;
+
+    fn render(value: &rmpv::Value) -> Option<String> {
+        match value {
+            rmpv::Value::String(s) => {
+                let text = s.as_str()?.trim();
+                (!text.is_empty()).then(|| text.to_string())
+            }
+            rmpv::Value::Integer(i) => i
+                .as_i64()
+                .map(|n| n.to_string())
+                .or_else(|| i.as_u64().map(|n| n.to_string())),
+            rmpv::Value::Binary(bytes) => {
+                if let Ok(text) = std::str::from_utf8(bytes) {
+                    let text = text.trim_matches('\0').trim();
+                    if !text.is_empty() && text.chars().all(|c| !c.is_control()) {
+                        return Some(text.to_string());
+                    }
+                }
+                Some(
+                    bytes
+                        .iter()
+                        .map(|b| format!("{b:02X}"))
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                )
+            }
+            rmpv::Value::Array(items) => {
+                let parts: Vec<String> = items.iter().filter_map(render).collect();
+                (!parts.is_empty()).then(|| parts.join("."))
+            }
+            rmpv::Value::Map(entries) => {
+                for (key, val) in entries {
+                    if let Some(name) = key.as_str() {
+                        let lower = name.to_ascii_lowercase();
+                        if (lower.contains("ver") || lower.contains("soft") || lower.contains("value"))
+                            && let Some(text) = render(val)
+                        {
+                            return Some(text);
+                        }
+                    }
+                }
+                let parts: Vec<String> = entries.iter().filter_map(|(_, v)| render(v)).collect();
+                (!parts.is_empty()).then(|| parts.join(" "))
+            }
+            _ => None,
+        }
+    }
+
+    let mut cur = Cursor::new(payload);
+    let value = rmpv::decode::read_value(&mut cur).ok()?;
+    render(&value).map(|text| text.chars().take(64).collect())
+}
+
 /// Errors occurring during Bowers & Wilkins RPC serialization or decoding.
 #[derive(Debug, thiserror::Error)]
 pub enum BWRPCError {
@@ -974,5 +1032,27 @@ mod tests {
         assert_eq!(req_wear_sens[2], 0x92);
         assert_eq!(req_wear_sens[3], 0x04);
         assert_eq!(req_wear_sens[4], 0x0A);
+    }
+
+    #[test]
+    fn test_decode_software_version_shapes() {
+        // Common shape: MessagePack string.
+        let s = rmp_serde::to_vec(&"2.1.5").unwrap();
+        assert_eq!(decode_software_version(&s).as_deref(), Some("2.1.5"));
+        // Integer payload.
+        let n = rmp_serde::to_vec(&312i32).unwrap();
+        assert_eq!(decode_software_version(&n).as_deref(), Some("312"));
+        // Array payload is dotted.
+        let arr = rmp_serde::to_vec(&vec![2i32, 1, 5]).unwrap();
+        assert_eq!(decode_software_version(&arr).as_deref(), Some("2.1.5"));
+        // Map payload picks a version-like key.
+        let mut map: std::collections::BTreeMap<String, rmpv::Value> = std::collections::BTreeMap::new();
+        map.insert("name".into(), rmpv::Value::String("Px7 S2e".into()));
+        map.insert("version".into(), rmpv::Value::String("2.1.5".into()));
+        let mp = rmp_serde::to_vec(&map).unwrap();
+        assert_eq!(decode_software_version(&mp).as_deref(), Some("2.1.5"));
+        // Garbage or empty payload yields None instead of panicking.
+        assert_eq!(decode_software_version(&[]), None);
+        assert_eq!(decode_software_version(&[0xC1, 0xFF]), None);
     }
 }

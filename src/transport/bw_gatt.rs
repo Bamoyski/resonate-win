@@ -175,6 +175,19 @@ pub async fn scan_devices(timeout: Duration, stop_on_bw_match: bool) -> Result<V
     let adapter = default_adapter().await?;
     let mut found: HashMap<String, BwDeviceInfo> = HashMap::new();
 
+    // AirPods pair and stream over Classic Bluetooth and stop advertising a
+    // named BLE beacon once connected, so the BLE scan alone never finds them.
+    // Enumerate connected Classic Apple devices (name + BR/EDR address) first:
+    // the address is the one the AAP probe needs, and its PID identifies the
+    // model. They rank as connected in the results.
+    for d in super::bt_classic::connected_apple_devices() {
+        let identifier = format!("BTHENUM\\DEV_{}", d.address.replace(':', ""));
+        found.insert(
+            identifier.clone(),
+            BwDeviceInfo { identifier, name: d.name, address: d.address, connected: true, rssi: None },
+        );
+    }
+
     if let Ok(devices) = adapter.connected_devices().await {
         for d in devices {
             let info = summarize(&d, None, None).await;
@@ -211,9 +224,29 @@ pub async fn scan_devices(timeout: Duration, stop_on_bw_match: bool) -> Result<V
         let n = name.to_ascii_lowercase();
         n.contains("airpods") || n.contains("beats") || n.contains("powerbeats")
     };
+    // If a BLE Apple advertiser duplicates a connected Classic AirPods entry,
+    // keep only the Classic one (its address is usable for AAP).
+    let classic_apple: Vec<BwDeviceInfo> = found
+        .values()
+        .filter(|d| d.identifier.starts_with("BTHENUM\\DEV_") && apple(&d.name))
+        .cloned()
+        .collect();
     let mut list: Vec<BwDeviceInfo> = found
         .into_values()
         .filter(|d| is_likely_bw(&d.name) || apple(&d.name))
+        .filter(|d| {
+            if classic_apple.is_empty() || !apple(&d.name) || d.identifier.starts_with("BTHENUM\\DEV_") {
+                return true;
+            }
+            let norm = |s: &str| -> String {
+                s.chars().filter(|c| c.is_ascii_alphanumeric()).flat_map(char::to_lowercase).collect()
+            };
+            let n = norm(&d.name);
+            !classic_apple.iter().any(|c| {
+                let cn = norm(&c.name);
+                !n.is_empty() && !cn.is_empty() && (cn.contains(&n) || n.contains(&cn))
+            })
+        })
         .collect();
     // The same headphone can appear twice (connected instance + advertiser) under
     // different WinRT identifiers; keep one entry per address (or name), preferring

@@ -182,7 +182,7 @@ fn name_matches(haystack: &str, tokens: &[String]) -> bool {
 }
 
 #[cfg(windows)]
-mod winreg {
+pub(crate) mod winreg {
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
     use windows_sys::Win32::System::Registry::{
         HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, REG_DWORD, REG_SZ, RegCloseKey,

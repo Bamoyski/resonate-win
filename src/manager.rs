@@ -32,8 +32,10 @@ use crate::protocols::bw::{
 };
 use crate::settings::Settings;
 use crate::state::ResonateState;
+use crate::transport::apple_ble::{self, AppleProximity};
 use crate::transport::bw_gatt::{self, BwDeviceInfo, BwSession};
 use crate::transport::l2cap::{self, AapProbe};
+use crate::transport::bt_classic;
 
 const REPLY_TIMEOUT: Duration = Duration::from_millis(1800);
 const GET_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -73,8 +75,57 @@ pub fn friendly_device_name(raw: &str) -> String {
 
 /// True for Apple audio products.
 pub fn is_apple_model(name: &str) -> bool {
-    let n = norm_name(name);
-    n.contains("airpods") || n.contains("beats") || n.contains("powerbeats")
+    crate::transport::bt_classic::is_apple_name(name)
+}
+
+/// Display name for an AirPods session: drops the Windows " - Find My" suffix.
+fn apple_display_name(name: &str) -> String {
+    let trimmed = name.trim();
+    let without = trimmed
+        .strip_suffix(" - Find My")
+        .or_else(|| trimmed.strip_suffix(" – Find My"))
+        .unwrap_or(trimmed)
+        .trim();
+    if without.is_empty() { trimmed.to_string() } else { without.to_string() }
+}
+
+fn apple_names_match(a: &str, b: &str) -> bool {
+    let na = norm_name(&apple_display_name(a));
+    let nb = norm_name(&apple_display_name(b));
+    !na.is_empty() && !nb.is_empty() && (na == nb || na.contains(&nb) || nb.contains(&na))
+}
+
+/// Copies an AirPods BLE proximity sample into the shared state. `None` resets
+/// the battery fields to "unknown" (JSON null, no battery ring).
+fn apply_apple_proximity(s: &mut ResonateState, prox: Option<AppleProximity>) {
+    let Some(p) = prox else {
+        s.battery_percent = -1;
+        s.battery_left = -1;
+        s.battery_right = -1;
+        s.battery_case = -1;
+        s.is_charging = false;
+        s.in_ear = false;
+        s.in_ear_primary.clear();
+        s.in_ear_secondary.clear();
+        return;
+    };
+    s.battery_left = p.left;
+    s.battery_right = p.right;
+    s.battery_case = p.case;
+    let buds = [p.left, p.right].into_iter().filter(|v| *v >= 0).min();
+    s.battery_percent = buds.unwrap_or(p.case);
+    s.is_charging = p.left_charging || p.right_charging || p.case_charging;
+    s.in_ear = p.left_in_ear || p.right_in_ear;
+    s.in_ear_primary = if p.left_in_ear && p.right_in_ear {
+        "both".to_string()
+    } else if p.left_in_ear {
+        "left".to_string()
+    } else if p.right_in_ear {
+        "right".to_string()
+    } else {
+        String::new()
+    };
+    s.in_ear_secondary.clear();
 }
 
 /// True when the command is one of the 5-band EQ messages that must never be
@@ -126,6 +177,9 @@ pub struct DeviceManager {
     auto_pause: Arc<Mutex<AutoPauseCoordinator>>,
     bw_paired: Mutex<Vec<BwPairedDevice>>,
     bw_paired_at: Mutex<Option<Instant>>,
+    /// Apple model id (Bluetooth PID) of the active AirPods session, used to
+    /// pick the matching BLE proximity advertisement for battery telemetry.
+    apple_pid: Mutex<Option<u16>>,
     shutdown: tokio::sync::watch::Sender<bool>,
     last_telemetry: Mutex<Option<Instant>>,
 }
@@ -153,6 +207,7 @@ impl DeviceManager {
             auto_pause: Arc::new(Mutex::new(AutoPauseCoordinator::new(false))),
             bw_paired: Mutex::new(Vec::new()),
             bw_paired_at: Mutex::new(None),
+            apple_pid: Mutex::new(None),
             shutdown,
             last_telemetry: Mutex::new(None),
         })
@@ -587,6 +642,14 @@ impl DeviceManager {
             *self.last_telemetry.lock().await = Some(Instant::now());
             self.refresh_telemetry().await;
         }
+        let apple_active = {
+            let s = self.state.read().await;
+            s.connected && s.vendor == "Apple"
+        };
+        if due && apple_active && self.bw.lock().await.is_none() {
+            *self.last_telemetry.lock().await = Some(Instant::now());
+            self.refresh_apple_telemetry().await;
+        }
         let _ = self.refresh_audio_path().await;
         if changed && self.verbose() {
             let s = self.state.read().await;
@@ -673,6 +736,7 @@ impl DeviceManager {
 
         self.install_bw(session, class).await;
         *self.active_selector.lock().await = Some(info.identifier.clone());
+        *self.apple_pid.lock().await = None;
 
         {
             let mut s = self.state.write().await;
@@ -693,6 +757,13 @@ impl DeviceManager {
             s.wear_sensitivity = 0;
             s.ear_detection = false;
             s.battery_percent = -1;
+            s.battery_left = -1;
+            s.battery_right = -1;
+            s.battery_case = -1;
+            s.is_charging = false;
+            s.in_ear = false;
+            s.in_ear_primary.clear();
+            s.in_ear_secondary.clear();
         }
         {
             let mut st = self.settings.lock().await;
@@ -724,9 +795,61 @@ impl DeviceManager {
         )
     }
 
+    /// Refreshes AirPods battery/in-ear state from Apple's BLE proximity
+    /// advertisement (works while connected over Classic A2DP).
+    async fn refresh_apple_telemetry(&self) {
+        let pid = *self.apple_pid.lock().await;
+        let samples = apple_ble::scan_proximity(Duration::from_millis(1500)).await;
+        let Some(prox) = apple_ble::best_for(&samples, pid) else {
+            return;
+        };
+        let mut s = self.state.write().await;
+        if !s.connected || s.vendor != "Apple" {
+            return;
+        }
+        apply_apple_proximity(&mut s, Some(prox));
+    }
+
     async fn connect_apple(&self, info: &BwDeviceInfo) -> Response {
-        let addr = info.address.clone();
-        let name = info.display_name().to_string();
+        // The Classic (BR/EDR) device carries the real address for the AAP probe
+        // and the Apple PID (model id). A BLE-scanned entry only has a rotating
+        // BLE address, so pair it with the connected Classic device when possible.
+        let classic = bt_classic::connected_apple_devices()
+            .into_iter()
+            .find(|d| d.address.eq_ignore_ascii_case(&info.address) || apple_names_match(&d.name, &info.name));
+        let addr = classic
+            .as_ref()
+            .map(|d| d.address.clone())
+            .filter(|a| l2cap::parse_bt_address(a).is_some())
+            .unwrap_or_else(|| info.address.clone());
+        let raw_name = if !info.name.is_empty() {
+            info.name.clone()
+        } else {
+            classic.as_ref().map(|d| d.name.clone()).unwrap_or_default()
+        };
+        let name = apple_display_name(&raw_name);
+        let pid = classic
+            .as_ref()
+            .and_then(|d| d.apple_pid)
+            .or_else(|| bt_classic::apple_pid_for_address(&addr));
+
+        // Grab one BLE proximity sample for the model id and battery levels.
+        let samples = apple_ble::scan_proximity(Duration::from_millis(1500)).await;
+        let prox = apple_ble::best_for(&samples, pid);
+        let model_name = prox
+            .and_then(|p| apple_ble::model_name(p.model_id))
+            .map(str::to_string)
+            .or_else(|| {
+                if norm_name(&raw_name).contains("airpodspro3") {
+                    Some("AirPods Pro 3".to_string())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| name.clone());
+        let learned_pid = prox.map(|p| p.model_id).or(pid);
+        *self.apple_pid.lock().await = learned_pid;
+
         let bt_addr = l2cap::parse_bt_address(&addr);
         let probe = match bt_addr {
             Some(a) => tokio::task::spawn_blocking(move || l2cap::probe_aap(a))
@@ -741,15 +864,25 @@ impl DeviceManager {
             let mut s = self.state.write().await;
             s.connected = true;
             s.device_name = name.clone();
-            s.model_name = if norm_name(&name).contains("airpodspro3") {
-                "AirPods Pro 3".to_string()
-            } else {
-                name.clone()
-            };
+            s.model_name = model_name;
             s.vendor = "Apple".to_string();
+            s.connection_state = "connected (audio only; AAP unavailable)".to_string();
             s.bw_class.clear();
             s.bw_firmware.clear();
             s.audio_sink.clear();
+            s.bw_bass = None;
+            s.bw_treble = None;
+            s.bw_eq_bands = None;
+            s.bw_eq_mode.clear();
+            s.equalizer_preset.clear();
+            s.noise_mode = "off".to_string();
+            apply_apple_proximity(&mut s, prox);
+        }
+        *self.active_selector.lock().await = Some(info.identifier.clone());
+        {
+            let mut st = self.settings.lock().await;
+            st.last_device = Some("auto".to_string());
+            let _ = st.save();
         }
         self.refresh_audio_path().await;
         match probe {
@@ -771,7 +904,7 @@ impl DeviceManager {
                 Response::ok(
                     0,
                     format!(
-                        "'{}' is paired for Bluetooth audio, but the Apple Accessory Protocol channel could not be opened (Winsock error {}: {}). Audio (A2DP) still works; battery, ANC and other AAP controls require the optional AAP transport described in docs/WINDOWS_PORT.md.",
+                        "'{}' is connected for Bluetooth audio. The Apple Accessory Protocol channel could not be opened (Winsock error {}: {}), so ANC and listening modes are not available; battery and in-ear state come from the AirPods' BLE beacon. See docs/WINDOWS_PORT.md for the optional AAP driver route.",
                         name, wsa_error, hint
                     ),
                     Some(json!({
@@ -896,6 +1029,7 @@ impl DeviceManager {
         *self.bw_events.lock().await = None;
         *self.bw_paired.lock().await = Vec::new();
         *self.bw_paired_at.lock().await = None;
+        *self.apple_pid.lock().await = None;
         if let Some(session) = session_slot.take() {
             if let Ok(s) = Arc::try_unwrap(session) {
                 s.disconnect().await;
@@ -910,6 +1044,14 @@ impl DeviceManager {
             s.audio_path = "disconnected".to_string();
             s.audio_detail.clear();
             s.audio_sink.clear();
+            s.battery_percent = -1;
+            s.battery_left = -1;
+            s.battery_right = -1;
+            s.battery_case = -1;
+            s.is_charging = false;
+            s.in_ear = false;
+            s.in_ear_primary.clear();
+            s.in_ear_secondary.clear();
         }
         Response::ok(0, "Disconnected active headphone session", None)
     }

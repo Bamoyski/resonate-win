@@ -7,7 +7,7 @@ background service: the GUI process hosts the device manager itself.
 | Device | Transport | Status |
 | --- | --- | --- |
 | **Bowers & Wilkins headphones** (Px7 S2e verified; Px7 S2, Px8, Px7 S3, Px8 S2/S3, Pi5–Pi8 model-aware) | BLE GATT RPC (WinRT via `bluest`) | Implemented: ANC, 2-band bass/treble or 5-band EQ depending on model, wear sensor + sensitivity, standby timer, action button, multipoint (BT only), battery/charging, audio-path detection |
-| **Apple AirPods Pro 3** | A2DP audio; AAP over L2CAP PSM `0x1001` | Discovery + audio-path tracking + Winsock AAP probe. Control channel is **not usable on stock Windows user mode** (see below) |
+| **Apple AirPods Pro 3** (also AirPods 1–4, Pro 1/2, Max) | Classic A2DP audio; BLE proximity advertisements for battery; AAP over L2CAP PSM `0x1001` | Classic discovery + audio-path tracking + per-bud/case battery, charging and in-ear state from the BLE beacon + Winsock AAP probe. The AAP control channel is **not usable on stock Windows user mode** (see below) |
 
 Upstream protocol codecs (`protocols::bw`, `protocols::aap`, `protocols::apple_models`) are vendored
 **verbatim** from upstream (MIT, Copyright (c) 2026 Abhijit Sipahimalani) and covered by the
@@ -40,7 +40,7 @@ manager in-process, connects to the Px7 S2e (BLE), and refreshes the dashboard e
 * Multipoint: shown only on wireless audio paths; hidden with an explanation on wired USB-C/analog.
 * Name: local alias reset.
 * Device scanner with Connect buttons.
-* AirPods sessions show an "audio only" panel explaining the AAP limitation.
+* AirPods sessions show an "audio-only" panel with per-bud/case battery and in-ear state (from Apple's BLE beacon) and explain the AAP limitation.
 
 Settings persist in `%APPDATA%\resonate\settings.json`.
 
@@ -56,7 +56,9 @@ manager.rs (DeviceManager) ── tick loop: telemetry, notifications, audio pat
         ▼                              ▼                              ▼
 transport::bw_gatt (bluest/WinRT)   transport::l2cap (Winsock)   audio.rs (registry)
 B&W GATT chars: request/response     AAP PSM 0x1001 probe         MMDevices render endpoints
-        │                                                        USB enum tree
+transport::bt_classic (Win32 BT API) transport::apple_ble (BLE)   USB enum tree
+Classic AirPods discovery            Apple proximity battery/ear
+        │
         ▼
 protocols::bw (verbatim upstream codec)
 ```
@@ -138,19 +140,29 @@ is still detected from the Windows registry and shown (`audioPath: usb_audio`, m
 
 ## AirPods Pro 3: AAP status and the honest limitation
 
-AirPods control (ANC modes, transparency, adaptive, battery per bud/case, ear detection, conversation
-awareness, one-bud ANC, chime volume, adaptive volume, microphone selection, hardware rename) uses
-the Apple Accessory Protocol over raw L2CAP PSM `0x1001` framed as upstream `protocols::aap`
-documents. On Windows:
+AirPods control (ANC modes, transparency, adaptive, ear detection, conversation awareness, one-bud
+ANC, chime volume, adaptive volume, microphone selection, hardware rename) uses the Apple Accessory
+Protocol over raw L2CAP PSM `0x1001` framed as upstream `protocols::aap` documents. On Windows:
 
-* Winsock `AF_BTH` exposes RFCOMM (`SOCK_STREAM`, `BTHPROTO_RFCOMM`); raw L2CAP PSMs are not
-  available to user-mode sockets. Projects that provide full AirPods control on Windows
-  (`ntpods`) do so with a test-signed kernel driver, which also requires Test Mode and Secure Boot
-  off. That project is GPL-3.0 and was **not** used as code here.
+* **Discovery** uses the Win32 Bluetooth API (`transport::bt_classic`) to enumerate connected
+  Classic (BR/EDR) audio devices. AirPods pair over Classic A2DP and stop advertising a named BLE
+  beacon once connected, so a BLE-only scan never finds them. The BR/EDR address is used for the
+  AAP probe, and the Apple `VID 0x004C`/`PID` stored for the pairing (e.g. `0x2027` = AirPods Pro 3)
+  identifies the model.
+* **Battery, charging and in-ear state** are decoded from Apple's BLE proximity-pairing
+  advertisement (manufacturer data `0x004C`, TLV `0x07`, length `0x19`; cleartext prefix only) in
+  `transport::apple_ble`. This is read-only BLE scanning and works on stock Windows while audio
+  runs over Classic A2DP. The paired model id selects the matching advertisement (strongest RSSI
+  wins) and the state refreshes every 5 s while the AirPods session is active. Nibbles are 10 %
+  steps, so battery is approximate; a closed case stops advertising and "case unknown" is normal.
+* **Winsock limitation:** `AF_BTH` exposes RFCOMM (`SOCK_STREAM`, `BTHPROTO_RFCOMM`); raw L2CAP
+  PSMs are not available to user-mode sockets. Projects that provide full AirPods control on
+  Windows (`ntpods`) do so with a test-signed kernel driver, which also requires Test Mode and
+  Secure Boot off. That project is GPL-3.0 and was **not** used as code here.
 * This port therefore performs a **real probe** (Winsock socket `AF_BTH`/`SOCK_STREAM`/
-  `BTHPROTO_L2CAP` to PSM `0x1001`) when an AirPods device is selected. The app reports the
-  resulting Winsock error verbatim (e.g. `10043 WSAESOCKTNOSUPPORT` or `10047 WSAEAFNOSUPPORT`)
-  and marks the session `connected (audio only; AAP unavailable)`.
+  `BTHPROTO_L2CAP` to PSM `0x1001`) on the Classic address when an AirPods device is selected. The
+  app reports the resulting Winsock error (e.g. `10043 WSAESOCKTNOSUPPORT`, `10047 WSAEAFNOSUPPORT`
+  or `10050 WSAENETDOWN`) and marks the session `connected (audio only; AAP unavailable)`.
 * Bluetooth A2DP audio works normally through Windows; device discovery, connect, status,
   audio-path detection and the auto-pause coordinator integration are present. AAP controls
   return a clear error naming this limitation rather than pretending to succeed.
@@ -163,9 +175,10 @@ documents. On Windows:
 
 Verified in this repository (automated, no headphone required):
 
-* `cargo test`: 56 tests pass — upstream B&W/AAP/apple_models codec tests, auto-pause state
+* `cargo test`: 68 tests pass — upstream B&W/AAP/apple_models codec tests, auto-pause state
   machine tests, ANC wire-0 refusal and profile tests, model-class resolution tests, 5-band command
   block tests, tone-argument planner tests, standby parsing, mix-format parsing, BT address parsing,
+  Apple proximity advertisement parsing, Classic address normalization, feedback/issue URL tests,
   IPC JSON round-trip.
 * `cargo build`: the single GUI binary builds on Windows MSVC.
 * Manual smoke test on this machine (no headphone attached): `Resonate.exe` launches standalone,
@@ -184,7 +197,7 @@ Not yet verified (needs physical hardware):
 | 6 | Bluetooth multipoint list/connect/disconnect | List renders; 300 ms re-query |
 | 7 | USB-C audio to PC | `audioPath=usb_audio`, mix format text present, BLE GATT session remains usable (ANC/EQ setters still confirm) |
 | 8 | 3.5 mm analog cable | Radio off; reported as `disconnected` with analog explanation (no false BLE state) |
-| 9 | AirPods Pro 3 | A2DP audio + audio path; `connect` prints exact Winsock probe error; AAP controls unavailable |
+| 9 | AirPods Pro 3 connected to Windows over Classic A2DP | Discovered via Win32 Classic enumeration (verified with real AirPods Pro 3: `F8:D3:F0:B1:97:29`); session `Apple · audio only`, `bt_a2dp`, battery left/right from the BLE beacon, in-ear true; Winsock probe error reported; AAP controls unavailable |
 
 ## Layout
 
@@ -205,7 +218,9 @@ resonate-win/
     ├── settings.rs              %APPDATA%\resonate\settings.json
     ├── protocols/               vendored verbatim: bw.rs, aap.rs, apple_models.rs, mod.rs
     └── transport/
-        ├── bw_gatt.rs           bluest/WinRT BLE GATT client
+        ├── bw_gatt.rs           bluest/WinRT BLE GATT client (+ Classic Apple merge in scan)
+        ├── bt_classic.rs        Win32 Classic Bluetooth audio device enumeration, Apple PID lookup
+        ├── apple_ble.rs         Apple BLE proximity-pairing parser (battery/ear/model)
         ├── l2cap.rs             Winsock AAP probe + bootstrap frames
         └── mod.rs
 ```

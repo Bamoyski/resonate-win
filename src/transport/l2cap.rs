@@ -110,6 +110,7 @@ fn hint_for(wsa_error: i32) -> String {
         10043 => "WSAESOCKTNOSUPPORT: Windows Winsock does not expose L2CAP PSM sockets in user mode; the AAP channel needs the optional kernel-driver route (see docs/WINDOWS_PORT.md)".to_string(),
         10047 => "WSAEAFNOSUPPORT: AF_BTH L2CAP is unavailable; the AAP channel needs the optional kernel-driver route (see docs/WINDOWS_PORT.md)".to_string(),
         10013 => "WSAEACCES: Bluetooth L2CAP access denied by the OS; run as a normal user and check Bluetooth is enabled".to_string(),
+        10050 => "WSAENETDOWN: the Bluetooth L2CAP PSM socket is not available in user mode on this machine; the AAP channel needs the optional kernel-driver route (see docs/WINDOWS_PORT.md)".to_string(),
         10051 | 10065 => "Network/host unreachable: the AirPods are not connected over Bluetooth Classic on this PC".to_string(),
         10060 => "Timed out connecting to PSM 0x1001: the AirPods are connected for audio but did not open the AAP channel".to_string(),
         0 => "unknown Winsock failure".to_string(),

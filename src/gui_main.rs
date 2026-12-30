@@ -1070,7 +1070,7 @@ impl eframe::App for Gui {
                         } else if is_bw {
                             self.sound(ui, &noise_mode, is_five_band, busy, tone_in_flight, &eq_preset, &device_name, now);
                         } else {
-                            self.apple_note(ui);
+                            self.apple_note(ui, &status);
                         }
                     }
                     Page::Device => {
@@ -1080,7 +1080,7 @@ impl eframe::App for Gui {
                         } else if is_bw {
                             self.device(ui, &status, ear_detection, wear_sens, standby, action_button.clone(), wired, busy, &device_name, &audio_path, &audio_detail, &bw_class, &model_name, &last_message, &mp_devices);
                         } else {
-                            self.apple_note(ui);
+                            self.apple_note(ui, &status);
                         }
                     }
                 }
@@ -1357,11 +1357,23 @@ impl Gui {
         });
     }
 
-    fn apple_note(&mut self, ui: &mut egui::Ui) {
+    fn apple_note(&mut self, ui: &mut egui::Ui, status: &Value) {
         card(ui, |ui| {
             ui.label(RichText::new("Audio-only session").strong().color(WARN));
             ui.add_space(4.0);
-            ui.label(RichText::new("AirPods audio (A2DP), audio-path detection and the auto-pause coordinator are available. Battery, listening modes and other controls need the Apple Accessory Protocol (L2CAP PSM 0x1001), which stock Windows does not expose to user-mode programs. See docs/WINDOWS_PORT.md for the optional driver route.").size(12.5).color(MUTED));
+            ui.label(RichText::new("AirPods audio (A2DP), audio-path detection and the auto-pause coordinator are available. Battery and in-ear state come from the AirPods' BLE beacon. Listening modes and other controls need the Apple Accessory Protocol (L2CAP PSM 0x1001), which stock Windows does not expose to user-mode programs; see docs/WINDOWS_PORT.md for the optional driver route.").size(12.5).color(MUTED));
+            let left = status["batteryLeft"].as_i64();
+            let right = status["batteryRight"].as_i64();
+            let case = status["batteryCase"].as_i64();
+            if left.is_some() || right.is_some() || case.is_some() {
+                let charging = status["isCharging"].as_bool().unwrap_or(false);
+                let pct = |v: Option<i64>| match v {
+                    Some(p) => format!("{p}%"),
+                    None => "unknown".to_string(),
+                };
+                ui.add_space(6.0);
+                ui.label(RichText::new(format!("Battery: left {} · right {} · case {}{}", pct(left), pct(right), pct(case), if charging { " · charging" } else { "" })).size(12.0).color(TEXT));
+            }
         });
     }
 
@@ -1482,7 +1494,7 @@ impl Gui {
     fn home(
         &mut self,
         ui: &mut egui::Ui,
-        _status: &Value,
+        status: &Value,
         _connected: bool,
         is_bw: bool,
         _is_five_band: bool,
@@ -1565,7 +1577,7 @@ impl Gui {
             });
 
         if !is_bw {
-            self.apple_note(ui);
+            self.apple_note(ui, status);
             return;
         }
 

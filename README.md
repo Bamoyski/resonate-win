@@ -29,6 +29,12 @@ Unknown `LE_BWHP` devices fall back to the Px7 S2e-safe `original_px8` rules. On
 been verified on real hardware so far; the other models use the same documented B&W RPC protocol
 but are untested here.
 
+**AirPods Pro 3** are discovered over Classic Bluetooth when they are connected to Windows. The
+app shows the active audio path, per-bud/case battery, charging and in-ear state decoded from
+Apple's BLE proximity advertisement, and runs the Windows auto-pause coordinator. ANC and listening
+modes need the Apple Accessory Protocol, which stock Windows does not expose to user-mode programs
+(see [docs/WINDOWS_PORT.md](docs/WINDOWS_PORT.md)); those controls remain unavailable.
+
 ## License
 
 MIT — see [LICENSE](LICENSE). The upstream copyright (Resonate, and the HeadBridge notice it
